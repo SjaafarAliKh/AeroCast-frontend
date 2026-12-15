@@ -5,6 +5,7 @@ import Dashboard from "./pages/Dashboard";
 import ProtectedRoute from "./components/ProtectedRoute";
 import { useAuth } from "./context/AuthContext";
 import ProductionDetails from "./pages/ProductionDetails";
+import ViewerPage from "./pages/ViewerPage";
 
 function App() {
   const { user } = useAuth();
@@ -14,6 +15,9 @@ function App() {
       {/* Public Routes */}
       <Route path="/sign-in" element={<SigninPage />} />
       <Route path="/sign-up" element={<SignupPage />} />
+
+      {/* Viewer Page (no auth required) */}
+      <Route path="/watch/:shareToken" element={<ViewerPage />} />
 
       {/* Protected Routes */}
       <Route
@@ -25,21 +29,18 @@ function App() {
         }
       />
 
-      <Route path="/productions/:id" element={
-        <ProtectedRoute>
-          <ProductionDetails />
-        </ProtectedRoute>
-      } />
+      <Route path="/productions/:id"
+        element={
+          <ProtectedRoute>
+            <ProductionDetails />
+          </ProtectedRoute>
+        } />
 
       {/* Default Redirect */}
-      <Route
-        path="/"
-        element={<Navigate to={user ? "/dashboard" : "/sign-in"} />} />
-
+      <Route path="/" element={<Navigate to={user ? "/dashboard" : "/sign-in"} />} />
       <Route path="*" element={<Navigate to="/" />} />
 
     </Routes>
-
   );
 }
 
