@@ -1,0 +1,46 @@
+import { Routes, Route, Navigate } from "react-router";
+import SigninPage from "./pages/SigninPage";
+import SignupPage from "./pages/SignupPage";
+import Dashboard from "./pages/Dashboard";
+import ProtectedRoute from "./components/ProtectedRoute";
+import { useAuth } from "./context/AuthContext";
+import ProductionDetails from "./pages/ProductionDetails";
+
+function App() {
+  const { user } = useAuth();
+
+  return (
+    <Routes>
+      {/* Public Routes */}
+      <Route path="/sign-in" element={<SigninPage />} />
+      <Route path="/sign-up" element={<SignupPage />} />
+
+      {/* Protected Routes */}
+      <Route
+        path="/dashboard"
+        element={
+          <ProtectedRoute>
+            <Dashboard />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route path="/productions/:id" element={
+        <ProtectedRoute>
+          <ProductionDetails />
+        </ProtectedRoute>
+      } />
+
+      {/* Default Redirect */}
+      <Route
+        path="/"
+        element={<Navigate to={user ? "/dashboard" : "/sign-in"} />} />
+
+      <Route path="*" element={<Navigate to="/" />} />
+
+    </Routes>
+
+  );
+}
+
+export default App;
