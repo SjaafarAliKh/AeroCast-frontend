@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "react-router";
 import { getSourcesByProduction, addSource } from "../services/productionService";
 import { createControlSocket } from "../services/socketService";
+import { QRCodeSVG } from "qrcode.react";
 import api from "../services/api";
 
 function ProductionDetails() {
@@ -22,6 +23,9 @@ function ProductionDetails() {
   // Socket state
   const [socketConnected, setSocketConnected] = useState(false);
   const socketRef = useRef(null);
+
+  // TakeLog state
+  const [takeLogs, setTakeLogs] = useState([]);
 
   async function loadData() {
     try {
@@ -63,10 +67,25 @@ function ProductionDetails() {
       setError(data.message || "Socket error");
     });
 
+    // Receive new TakeLog entries from the server and prepend them
+    socket.on("take_logged", (log) => {
+      // The log returned from the server may not be populated with source/performedBy,
+      // so we enrich it locally using the sources list.
+      const source = sources.find((s) => s._id === log.source);
+      const enriched = {
+        ...log,
+        source: source || { name: "Unknown", _id: log.source },
+        performedBy: { username: "You", _id: log.performedBy },
+      };
+
+      setTakeLogs((prev) => [enriched, ...prev]);
+    });
+
     return () => {
       socket.disconnect();
     };
-  }, [production]);
+  }, [production, sources]);
+
 
   async function handleAddSource(e) {
     e.preventDefault();
@@ -88,10 +107,8 @@ function ProductionDetails() {
 
     if (socketRef.current && production) {
       socketRef.current.emit("cut_pgm", {
-        shareToken: production.shareToken,
+        productionId: id,
         sourceId: pvwSource._id,
-        videoUrl: pvwSource.videoUrl,
-        name: pvwSource.name,
         currentTime: 0,
         playbackRate: 1,
         isPlaying: true,
@@ -102,14 +119,14 @@ function ProductionDetails() {
   // AUTO: take PVW to PGM after 1 second
   function handleAuto() {
     if (!pvwSource) return;
+
     setTimeout(() => {
       setPgmSource(pvwSource);
+
       if (socketRef.current && production) {
         socketRef.current.emit("auto_pgm", {
-          shareToken: production.shareToken,
+          productionId: id,
           sourceId: pvwSource._id,
-          videoUrl: pvwSource.videoUrl,
-          name: pvwSource.name,
           currentTime: 0,
           playbackRate: 1,
           isPlaying: true,
@@ -119,8 +136,24 @@ function ProductionDetails() {
     }, 1000);
   }
 
+  // Load TakeLogs on mount
+  async function loadTakeLogs() {
+    try {
+      const res = await api.get(`/productions/${id}/takes`);
+      setTakeLogs(res.data);
+    } catch (err) {
+      console.error("Failed to load take logs:", err);
+    }
+  }
+
+  useEffect(() => {
+    if (production) loadTakeLogs();
+  }, [production]);
+
   if (error) return <p style={{ color: "red" }}>{error}</p>;
   if (!production) return <p>Loading...</p>;
+
+  const viewerUrl = `${window.location.origin}/watch/${production.shareToken}`;
 
   return (
     <div style={{ maxWidth: "1000px", margin: "20px auto", padding: "20px", background: "#1e1e1e", color: "white", borderRadius: "8px" }}>
@@ -194,6 +227,44 @@ function ProductionDetails() {
           <input type="text" placeholder="URL (e.g., /videos/cam1.mp4)" value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} required style={{ padding: "8px", flex: 1 }} />
           <button type="submit" style={{ padding: "8px 15px", background: "blue", color: "white", border: "none" }}>Add</button>
         </form>
+      </div>
+
+      {/* QR Code Section */}
+      <div style={{ background: "#333", padding: "20px", borderRadius: "8px", marginTop: "40px", textAlign: "center" }}>
+        <h3>📱 Audience QR Code</h3>
+        <p style={{ color: "#aaa", marginBottom: "15px" }}>
+          Scan to watch the live Program feed on your phone.
+        </p>
+        <div style={{ display: "inline-block", background: "white", padding: "15px", borderRadius: "8px" }}>
+          <QRCodeSVG value={viewerUrl} size={200} />
+        </div>
+        <p style={{ marginTop: "15px", fontFamily: "monospace", fontSize: "12px", color: "#4ade80" }}>
+          {viewerUrl}
+        </p>
+      </div>
+
+      {/* Take Log Section */}
+      <div style={{ background: "#333", padding: "20px", borderRadius: "8px", marginTop: "40px" }}>
+        <h3>📋 Take Log</h3>
+        <p style={{ color: "#aaa", marginBottom: "15px" }}>
+          History of CUT and AUTO transitions.
+        </p>
+        {takeLogs.length === 0 ? (
+          <p style={{ color: "#666" }}>No transitions recorded yet.</p>
+        ) : (
+          <div style={{ maxHeight: "300px", overflowY: "auto" }}>
+            {takeLogs.map((log) => (
+              <div key={log._id} style={{ padding: "10px", borderBottom: "1px solid #444", display: "flex", justifyContent: "space-between" }}>
+                <span>
+                  <strong>{log.action}</strong> → {log.source?.name || "Unknown"} ({log.performedBy?.username || "Unknown"})
+                </span>
+                <span style={{ color: "#888", fontSize: "12px" }}>
+                  {new Date(log.createdAt).toLocaleTimeString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
