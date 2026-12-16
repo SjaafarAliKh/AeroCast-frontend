@@ -1,14 +1,13 @@
 import { useState, useEffect } from "react";
-import { useNavigate, Link } from "react-router";
+import { useNavigate } from "react-router";
 import { getMyProductions, createProduction, deleteProduction } from "../services/productionService";
 import { useAuth } from "../context/AuthContext";
 
 function Dashboard() {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [productions, setProductions] = useState([]);
   const [title, setTitle] = useState("");
-  const [type, setType] = useState("match");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -30,10 +29,10 @@ function Dashboard() {
   async function handleCreate(e) {
     e.preventDefault();
     try {
-      await createProduction({ title, type });
-      setTitle(""); 
-      loadData();   
-    } catch (err) {
+      await createProduction({ title });
+      setTitle("");
+      loadData();
+    } catch {
       setError("Failed to create production.");
     }
   }
@@ -49,64 +48,62 @@ function Dashboard() {
   }
 
   return (
-    <div style={{ maxWidth: "800px", margin: "40px auto", padding: "20px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
-        <h1>AeroCast Dashboard</h1>
-        <div>
-          <span style={{ marginRight: "15px" }}>Welcome, {user?.fullName} ({user?.role})</span>
-          <button onClick={logout} style={{ padding: "5px 10px", background: "#ef4444", color: "white", border: "none", borderRadius: "4px" }}>Logout</button>
-        </div>
-      </div>
+    <div className="dash-shell">
+      <h1 className="dash-title">Control Room Dashboard</h1>
+      <p className="dash-sub">
+        Signed in as <strong>{user?.fullName || user?.username}</strong> · {user?.role}
+      </p>
 
-      {error && <p style={{ color: "red" }}>{error}</p>}
+      {error && <div className="auth-card err" style={{ marginBottom: 16 }}>{error}</div>}
 
-      {/* Create Production Form */}
-      <div style={{ background: "#f4f4f4", padding: "20px", borderRadius: "8px", marginBottom: "20px" }}>
-        <h2>Create New Show</h2>
-        <form onSubmit={handleCreate} style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-          <input 
-            type="text" 
-            placeholder="Show Title (e.g., Champions League)" 
-            value={title} 
-            onChange={(e) => setTitle(e.target.value)} 
-            required 
-            style={{ padding: "8px", flex: 1 }}
+      {/* Create New Production */}
+      <div className="panel">
+        <div className="panel-title">New Production</div>
+        <form onSubmit={handleCreate} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <input
+            type="text"
+            placeholder="Show title (e.g., Champions League Final)"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            required
+            style={{
+              flex: 1,
+              background: "var(--bg-recessed)",
+              border: "1px solid var(--border-panel)",
+              color: "var(--text-primary)",
+              padding: "10px 12px",
+              borderRadius: 8,
+              fontFamily: "var(--font-ui)",
+              fontSize: 14,
+              outline: "none",
+            }}
           />
-          <select value={type} onChange={(e) => setType(e.target.value)} style={{ padding: "8px" }}>
-            <option value="match">Match</option>
-            <option value="studio">Studio</option>
-          </select>
-          <button type="submit" style={{ padding: "8px 15px", background: "blue", color: "white", border: "none", borderRadius: "4px" }}>Create</button>
+          <button type="submit" className="btn btn-primary">Create</button>
         </form>
       </div>
 
       {/* Production List */}
-      <h2>My Productions</h2>
+      <h2 style={{ marginTop: 28, marginBottom: 14, fontSize: 14, textTransform: "uppercase", letterSpacing: 2, fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>
+        My Productions
+      </h2>
+
       {loading ? (
-        <p>Loading...</p>
+        <p style={{ color: "var(--text-muted)" }}>Loading...</p>
       ) : productions.length === 0 ? (
-        <p>No productions created yet.</p>
+        <p style={{ color: "var(--text-muted)" }}>No productions yet. Create your first show above.</p>
       ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "15px" }}>
+        <div className="dash-grid">
           {productions.map((prod) => (
-            <div key={prod._id} style={{ border: "1px solid #ccc", padding: "15px", borderRadius: "8px" }}>
+            <div key={prod._id} className="prod-card">
               <h3>{prod.title}</h3>
-              <p>Type: {prod.type?.toUpperCase() || "N/A"}</p>
-              <p>Status: {prod.status}</p>
-              
-              <div style={{ marginTop: "15px", display: "flex", gap: "10px" }}>
-                {/* هذا هو الزر الذي كان يسبب المشكلة، تم وضعه في مكانه الصحيح داخل الـ map */}
-                <button 
-                  onClick={() => navigate(`/productions/${prod._id}`)} 
-                  style={{ background: "green", color: "white", border: "none", padding: "5px 10px", borderRadius: "4px", cursor: "pointer" }}
-                >
-                  Manage Sources
+              <div className="meta">STATUS · {prod.status.toUpperCase()}</div>
+              <div className="meta" style={{ marginTop: 4 }}>TOKEN · {prod.shareToken}</div>
+
+              <div className="row">
+                <button className="btn btn-success" onClick={() => navigate(`/productions/${prod._id}`)}>
+                  Control Room
                 </button>
-                
-                <button 
-                  onClick={() => handleDelete(prod._id)} 
-                  style={{ background: "red", color: "white", border: "none", padding: "5px 10px", borderRadius: "4px", cursor: "pointer" }}
-                >
+                <button className="btn btn-danger" onClick={() => handleDelete(prod._id)}>
                   Delete
                 </button>
               </div>
