@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from "react-router";
+import { Routes, Route, Navigate, useLocation } from "react-router";
 import SigninPage from "./pages/SigninPage";
 import SignupPage from "./pages/SignupPage";
 import Dashboard from "./pages/Dashboard";
@@ -6,41 +6,46 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import { useAuth } from "./context/AuthContext";
 import ProductionDetails from "./pages/ProductionDetails";
 import ViewerPage from "./pages/ViewerPage";
+import Navbar from "./components/Navbar";
 
 function App() {
   const { user } = useAuth();
+  const { pathname } = useLocation();
 
   return (
-    <Routes>
-      {/* Public Routes */}
-      <Route path="/sign-in" element={<SigninPage />} />
-      <Route path="/sign-up" element={<SignupPage />} />
+    <>
+      {!pathname.startsWith("/watch") && <Navbar />}
 
-      {/* Viewer Page (no auth required) */}
-      <Route path="/watch/:shareToken" element={<ViewerPage />} />
+      <Routes>
+        {/* Public Routes */}
+        <Route path="/sign-in" element={<SigninPage />} />
+        <Route path="/sign-up" element={<SignupPage />} />
 
-      {/* Protected Routes */}
-      <Route
-        path="/dashboard"
-        element={
-          <ProtectedRoute>
-            <Dashboard />
-          </ProtectedRoute>
-        }
-      />
+        {/* Viewer Page (no auth required) */}
+        <Route path="/watch/:shareToken" element={<ViewerPage />} />
 
-      <Route path="/productions/:id"
-        element={
-          <ProtectedRoute>
-            <ProductionDetails />
-          </ProtectedRoute>
-        } />
+        {/* Protected Routes */}
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
 
-      {/* Default Redirect */}
-      <Route path="/" element={<Navigate to={user ? "/dashboard" : "/sign-in"} />} />
-      <Route path="*" element={<Navigate to="/" />} />
+        <Route path="/productions/:id"
+          element={
+            <ProtectedRoute>
+              <ProductionDetails />
+            </ProtectedRoute>
+          } />
 
-    </Routes>
+        {/* Default Redirect */}
+        <Route path="/" element={<Navigate to={user ? "/dashboard" : "/sign-in"} />} />
+        <Route path="*" element={<Navigate to="/" />} />
+      </Routes>
+    </>
   );
 }
 
