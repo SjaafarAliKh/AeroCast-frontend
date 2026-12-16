@@ -11,20 +11,16 @@ function ProductionDetails() {
   const [sources, setSources] = useState([]);
   const [error, setError] = useState("");
 
-  // Form state for adding a new source
+  // Source form
   const [name, setName] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [type, setType] = useState("camera");
 
-  // Control Room State
+  // Control room
   const [pvwSource, setPvwSource] = useState(null);
   const [pgmSource, setPgmSource] = useState(null);
-
-  // Socket state
   const [socketConnected, setSocketConnected] = useState(false);
   const socketRef = useRef(null);
-
-  // TakeLog state
   const [takeLogs, setTakeLogs] = useState([]);
 
   async function loadData() {
@@ -34,7 +30,13 @@ function ProductionDetails() {
 
       const srcRes = await getSourcesByProduction(id);
       setSources(srcRes);
-    } catch (err) {
+
+      // Load the PGM source saved on the server (if any)
+      if (prodRes.data.pgmSourceId) {
+        const pgm = srcRes.find((s) => s._id === prodRes.data.pgmSourceId);
+        setPgmSource(pgm || null);
+      }
+    } catch {
       setError("Failed to load data.");
     }
   }
@@ -43,11 +45,9 @@ function ProductionDetails() {
     loadData();
   }, [id]);
 
-
-  // Connect to Socket.io /control when production loads
+  // Socket connection (depends only on shareToken)
   useEffect(() => {
-    if (!production || !production.shareToken) return;
-
+    if (!production?.shareToken) return;
     const token = localStorage.getItem("token");
     if (!token) return;
 
@@ -59,33 +59,26 @@ function ProductionDetails() {
       socket.emit("join_control", { shareToken: production.shareToken });
     });
 
-    socket.on("disconnect", () => {
-      setSocketConnected(false);
-    });
+    socket.on("disconnect", () => setSocketConnected(false));
 
     socket.on("control_error", (data) => {
       setError(data.message || "Socket error");
     });
 
-    // Receive new TakeLog entries from the server and prepend them
     socket.on("take_logged", (log) => {
-      // The log returned from the server may not be populated with source/performedBy,
-      // so we enrich it locally using the sources list.
-      const source = sources.find((s) => s._id === log.source);
-      const enriched = {
-        ...log,
-        source: source || { name: "Unknown", _id: log.source },
-        performedBy: { username: "You", _id: log.performedBy },
-      };
-
-      setTakeLogs((prev) => [enriched, ...prev]);
+      setTakeLogs((prev) => [log, ...prev]);
     });
 
-    return () => {
-      socket.disconnect();
-    };
-  }, [production, sources]);
+    return () => socket.disconnect();
+  }, [production?.shareToken]);
 
+  // Load existing take logs
+  useEffect(() => {
+    if (!production) return;
+    api.get(`/productions/${id}/takes`)
+      .then((res) => setTakeLogs(res.data))
+      .catch(() => {});
+  }, [production, id]);
 
   async function handleAddSource(e) {
     e.preventDefault();
@@ -94,172 +87,188 @@ function ProductionDetails() {
       setName("");
       setVideoUrl("");
       loadData();
-    } catch (err) {
+    } catch {
       setError("Failed to add source.");
     }
   }
 
-  // CUT: directly assign PVW to PGM
   function handleCut() {
     if (!pvwSource) return;
+    if (!socketRef.current?.connected) {
+      return setError("Not connected to the server.");
+    }
 
     setPgmSource(pvwSource);
+    socketRef.current.emit("cut_pgm", {
+      productionId: id,
+      sourceId: pvwSource._id,
+      currentTime: 0,
+      playbackRate: 1,
+      isPlaying: true,
+    });
+  }
 
-    if (socketRef.current && production) {
-      socketRef.current.emit("cut_pgm", {
+  function handleAuto() {
+    if (!pvwSource) return;
+    if (!socketRef.current?.connected) {
+      return setError("Not connected to the server.");
+    }
+
+    setTimeout(() => {
+      setPgmSource(pvwSource);
+      socketRef.current.emit("auto_pgm", {
         productionId: id,
         sourceId: pvwSource._id,
         currentTime: 0,
         playbackRate: 1,
         isPlaying: true,
+        durationMs: 1000,
       });
-    }
-  }
-
-  // AUTO: take PVW to PGM after 1 second
-  function handleAuto() {
-    if (!pvwSource) return;
-
-    setTimeout(() => {
-      setPgmSource(pvwSource);
-
-      if (socketRef.current && production) {
-        socketRef.current.emit("auto_pgm", {
-          productionId: id,
-          sourceId: pvwSource._id,
-          currentTime: 0,
-          playbackRate: 1,
-          isPlaying: true,
-          durationMs: 1000,
-        });
-      }
     }, 1000);
   }
 
-  // Load TakeLogs on mount
-  async function loadTakeLogs() {
-    try {
-      const res = await api.get(`/productions/${id}/takes`);
-      setTakeLogs(res.data);
-    } catch (err) {
-      console.error("Failed to load take logs:", err);
-    }
-  }
-
-  useEffect(() => {
-    if (production) loadTakeLogs();
-  }, [production]);
-
-  if (error) return <p style={{ color: "red" }}>{error}</p>;
-  if (!production) return <p>Loading...</p>;
+  if (error) return <div className="cr-shell"><div className="auth-card err">{error}</div></div>;
+  if (!production) return <div className="cr-shell"><p style={{ color: "var(--text-muted)" }}>Loading...</p></div>;
 
   const viewerUrl = `${window.location.origin}/watch/${production.shareToken}`;
 
-  return (
-    <div style={{ maxWidth: "1000px", margin: "20px auto", padding: "20px", background: "#1e1e1e", color: "white", borderRadius: "8px" }}>
-      <Link to="/dashboard" style={{ color: "#4ade80" }}>← Back to Dashboard</Link>
+  // Helper to resolve source name in TakeLog
+  const sourceName = (log) =>
+    log.source?.name ||
+    sources.find((s) => s._id === log.source)?.name ||
+    "Unknown";
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "10px" }}>
-        <h1>{production.title} - Control Room</h1>
-        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-          <span style={{
-            width: "10px", height: "10px", borderRadius: "50%",
-            background: socketConnected ? "#22c55e" : "#ef4444",
-            boxShadow: socketConnected ? "0 0 10px #22c55e" : "0 0 10px #ef4444",
-          }} />
-          <span style={{ fontSize: "12px" }}>{socketConnected ? "SOCKET CONNECTED" : "SOCKET DISCONNECTED"}</span>
-          <span style={{ background: production.status === "live" ? "red" : "gray", padding: "5px 10px", borderRadius: "4px" }}>
-            {production.status.toUpperCase()}
-          </span>
+  const performedBy = (log) => log.performedBy?.username || "You";
+
+  return (
+    <div className="cr-shell">
+      <Link to="/dashboard" style={{ color: "var(--accent)", textDecoration: "none", fontSize: 13 }}>
+        ← Back to Dashboard
+      </Link>
+
+      <div className="cr-header" style={{ marginTop: 12 }}>
+        <div>
+          <div className="title-sub">Control Room</div>
+          <h1>{production.title}</h1>
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <div className="chip">
+            <span className={`dot ${socketConnected ? "on" : "off"}`} />
+            {socketConnected ? "CONNECTED" : "DISCONNECTED"}
+          </div>
+          <div className="chip">{production.status.toUpperCase()}</div>
         </div>
       </div>
 
       {/* Monitors */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px", marginTop: "20px" }}>
-        {/* PVW */}
-        <div style={{ border: "3px solid #10b981", padding: "10px", borderRadius: "8px", background: "black" }}>
-          <h3 style={{ color: "#10b981", marginTop: 0 }}>PREVIEW (PVW)</h3>
+      <div className="monitors">
+        <div className={`monitor ${pvwSource ? "pvw" : ""}`}>
+          <div className="tag">PVW</div>
           {pvwSource ? (
-            <video key={pvwSource._id} src={pvwSource.videoUrl} autoPlay muted loop playsInline style={{ width: "100%", height: "200px", objectFit: "cover" }} />
+            <video key={pvwSource._id} src={pvwSource.videoUrl} autoPlay muted loop playsInline />
           ) : (
-            <div style={{ height: "200px", display: "flex", alignItems: "center", justifyContent: "center", color: "#666" }}>No Source Selected</div>
+            <div className="empty">No Source Selected</div>
           )}
+          <div className="umd">
+            <span>PREVIEW</span>
+            <span className="tally pvw">PVW</span>
+            <span>{pvwSource?.name || "—"}</span>
+          </div>
         </div>
 
-        {/* PGM */}
-        <div style={{ border: "3px solid #ef4444", padding: "10px", borderRadius: "8px", background: "black" }}>
-          <h3 style={{ color: "#ef4444", marginTop: 0 }}>PROGRAM (PGM)</h3>
+        <div className={`monitor ${pgmSource ? "pgm" : ""}`}>
+          <div className="tag">PGM</div>
           {pgmSource ? (
-            <video key={pgmSource._id} src={pgmSource.videoUrl} autoPlay muted loop playsInline style={{ width: "100%", height: "200px", objectFit: "cover" }} />
+            <video key={pgmSource._id} src={pgmSource.videoUrl} autoPlay muted loop playsInline />
           ) : (
-            <div style={{ height: "200px", display: "flex", alignItems: "center", justifyContent: "center", color: "#666" }}>ON AIR (No Source)</div>
+            <div className="empty">ON AIR — No Source</div>
           )}
+          <div className="umd">
+            <span>PROGRAM</span>
+            <span className="tally pgm">PGM</span>
+            <span>{pgmSource?.name || "—"}</span>
+          </div>
         </div>
       </div>
 
-      {/* Buttons */}
-      <div style={{ marginTop: "20px", display: "flex", gap: "10px" }}>
-        <button onClick={handleCut} disabled={!pvwSource} style={{ background: "red", color: "white", padding: "10px 20px", fontSize: "18px", fontWeight: "bold", border: "none", borderRadius: "5px", opacity: pvwSource ? 1 : 0.5 }}>
-          CUT TO PGM
+      {/* Switcher */}
+      <div className="switcher">
+        <button className="btn btn-danger" onClick={handleCut} disabled={!pvwSource}>
+          CUT → PGM
         </button>
-        <button onClick={handleAuto} disabled={!pvwSource} style={{ background: "#f59e0b", color: "black", padding: "10px 20px", fontSize: "18px", fontWeight: "bold", border: "none", borderRadius: "5px", opacity: pvwSource ? 1 : 0.5 }}>
+        <button className="btn btn-amber" onClick={handleAuto} disabled={!pvwSource}>
           AUTO (1s)
         </button>
       </div>
 
       {/* Sources */}
-      <h2 style={{ marginTop: "40px", borderBottom: "1px solid #444", paddingBottom: "10px" }}>Available Sources</h2>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "15px", marginTop: "20px" }}>
-        {sources.map((src) => (
-          <div key={src._id} style={{ border: pvwSource?._id === src._id ? "2px solid #10b981" : "1px solid #444", padding: "15px", borderRadius: "8px" }}>
-            <h3>{src.name}</h3>
-            <p>Type: {src.type}</p>
-            <button onClick={() => setPvwSource(src)} style={{ background: "green", color: "white", padding: "5px 10px", border: "none", borderRadius: "4px" }}>Set to PVW</button>
+      <div className="panel" style={{ marginTop: 24 }}>
+        <div className="panel-title">Available Sources</div>
+        {sources.length === 0 ? (
+          <p style={{ color: "var(--text-muted)" }}>No sources yet. Add one below.</p>
+        ) : (
+          <div className="src-grid">
+            {sources.map((src) => (
+              <div key={src._id} className={`src-card ${pvwSource?._id === src._id ? "active" : ""}`}>
+                <h4>{src.name}</h4>
+                <div className="t">{src.type}</div>
+                <button className="btn btn-success" style={{ width: "100%", padding: "6px 10px", fontSize: 12 }} onClick={() => setPvwSource(src)}>
+                  Set to PVW
+                </button>
+              </div>
+            ))}
           </div>
-        ))}
+        )}
       </div>
 
-      {/* Add Source Form */}
-      <div style={{ background: "#333", padding: "20px", borderRadius: "8px", marginTop: "40px" }}>
-        <h3>Add Video Source (Admin)</h3>
-        <form onSubmit={handleAddSource} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-          <input type="text" placeholder="Name (e.g., CAM01)" value={name} onChange={(e) => setName(e.target.value)} required style={{ padding: "8px" }} />
-          <input type="text" placeholder="URL (e.g., /videos/cam1.mp4)" value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} required style={{ padding: "8px", flex: 1 }} />
-          <button type="submit" style={{ padding: "8px 15px", background: "blue", color: "white", border: "none" }}>Add</button>
+      {/* Add Source */}
+      <div className="panel" style={{ marginTop: 20 }}>
+        <div className="panel-title">Add Video Source</div>
+        <form onSubmit={handleAddSource} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <input
+            type="text"
+            placeholder="Name (e.g., CAM01)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+            style={{ padding: "10px 12px", background: "var(--bg-recessed)", border: "1px solid var(--border-panel)", color: "var(--text-primary)", borderRadius: 8, flex: "0 0 180px" }}
+          />
+          <input
+            type="text"
+            placeholder="URL (e.g., https://.../cam1.mp4)"
+            value={videoUrl}
+            onChange={(e) => setVideoUrl(e.target.value)}
+            required
+            style={{ padding: "10px 12px", background: "var(--bg-recessed)", border: "1px solid var(--border-panel)", color: "var(--text-primary)", borderRadius: 8, flex: 1 }}
+          />
+          <button type="submit" className="btn btn-primary">Add Source</button>
         </form>
       </div>
 
-      {/* QR Code Section */}
-      <div style={{ background: "#333", padding: "20px", borderRadius: "8px", marginTop: "40px", textAlign: "center" }}>
-        <h3>📱 Audience QR Code</h3>
-        <p style={{ color: "#aaa", marginBottom: "15px" }}>
-          Scan to watch the live Program feed on your phone.
-        </p>
-        <div style={{ display: "inline-block", background: "white", padding: "15px", borderRadius: "8px" }}>
-          <QRCodeSVG value={viewerUrl} size={200} />
+      {/* QR */}
+      <div className="panel" style={{ marginTop: 20 }}>
+        <div className="panel-title">Audience QR Code</div>
+        <div className="qr-wrap">
+          <div className="qr-frame">
+            <QRCodeSVG value={viewerUrl} size={180} />
+          </div>
+          <div className="qr-link">{viewerUrl}</div>
         </div>
-        <p style={{ marginTop: "15px", fontFamily: "monospace", fontSize: "12px", color: "#4ade80" }}>
-          {viewerUrl}
-        </p>
       </div>
 
-      {/* Take Log Section */}
-      <div style={{ background: "#333", padding: "20px", borderRadius: "8px", marginTop: "40px" }}>
-        <h3>📋 Take Log</h3>
-        <p style={{ color: "#aaa", marginBottom: "15px" }}>
-          History of CUT and AUTO transitions.
-        </p>
+      {/* TakeLog */}
+      <div className="panel" style={{ marginTop: 20 }}>
+        <div className="panel-title">Take Log</div>
         {takeLogs.length === 0 ? (
-          <p style={{ color: "#666" }}>No transitions recorded yet.</p>
+          <p style={{ color: "var(--text-muted)" }}>No transitions recorded yet.</p>
         ) : (
-          <div style={{ maxHeight: "300px", overflowY: "auto" }}>
+          <div className="log-list">
             {takeLogs.map((log) => (
-              <div key={log._id} style={{ padding: "10px", borderBottom: "1px solid #444", display: "flex", justifyContent: "space-between" }}>
-                <span>
-                  <strong>{log.action}</strong> → {log.source?.name || "Unknown"} ({log.performedBy?.username || "Unknown"})
-                </span>
-                <span style={{ color: "#888", fontSize: "12px" }}>
-                  {new Date(log.createdAt).toLocaleTimeString()}
+              <div key={log._id} className="log-row">
+                <span className={`badge ${log.action}`}>{log.action}</span>
+                <span>→ {sourceName(log)}</span>
+                <span className="who">
+                  {performedBy(log)} · {new Date(log.createdAt).toLocaleTimeString()}
                 </span>
               </div>
             ))}
@@ -269,6 +278,5 @@ function ProductionDetails() {
     </div>
   );
 }
-
 
 export default ProductionDetails;
