@@ -665,3 +665,77 @@ body {
   min-width: 42px;
   text-align: right;
 }
+
+/* 4-CAM source thumbnails */
+.src-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid var(--border-panel);
+  margin-bottom: 8px;
+}
+.src-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.src-thumb .bars {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(
+    90deg,
+    #c0c0c0 0 14.28%,
+    #c0c000 14.28% 28.56%,
+    #00c0c0 28.56% 42.84%,
+    #00c000 42.84% 57.12%,
+    #c000c0 57.12% 71.4%,
+    #c00000 71.4% 85.68%,
+    #0000c0 85.68%
+  );
+}
+.src-thumb .bars span {
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font: 700 11px var(--font-mono);
+  letter-spacing: 1.5px;
+}
+.src-card.is-pgm .src-thumb {
+  border-color: var(--tally-pgm);
+  box-shadow: 0 0 12px var(--tally-pgm-glow);
+}
+.src-card.is-pvw .src-thumb {
+  border-color: var(--tally-pvw);
+  box-shadow: 0 0 12px var(--tally-pvw-glow);
+}
+.src-tally {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 700 10px var(--font-mono);
+  background: rgba(0, 0, 0, 0.75);
+  color: var(--text-muted);
+  letter-spacing: 1px;
+}
+.src-tally.is-pgm {
+  background: var(--tally-pgm);
+  color: #fff;
+}
+.src-tally.is-pvw {
+  background: var(--tally-pvw);
+  color: #000;
+}
+.src-label {
+  text-align: center;
+  font: 700 11px var(--font-mono);
+  color: var(--text-primary);
+  letter-spacing: 0.5px;
+}
