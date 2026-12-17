@@ -2,11 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 import { createViewerSocket } from "../services/socketService";
 
+// SMPTE-style color bars shown when the Program source has lost its signal
+const BARS =
+  "linear-gradient(90deg,#c0c0c0 0 14.28%,#c0c000 14.28% 28.56%,#00c0c0 28.56% 42.84%,#00c000 42.84% 57.12%,#c000c0 57.12% 71.4%,#c00000 71.4% 85.68%,#0000c0 85.68%)";
+
 function ViewerPage() {
   const { shareToken } = useParams();
   const [pgm, setPgm] = useState(null);
   const [connected, setConnected] = useState(false);
   const [hasAudio, setHasAudio] = useState(false);
+  const [invalid, setInvalid] = useState(false);
 
   const videoRef = useRef(null);
   const socketRef = useRef(null);
@@ -23,6 +28,7 @@ function ViewerPage() {
     });
 
     socket.on("disconnect", () => setConnected(false));
+    socket.on("room_error", () => setInvalid(true));
 
     socket.on("pgm_change", (state) => {
       if (state.serverTime) {
@@ -31,49 +37,43 @@ function ViewerPage() {
       setPgm(state);
     });
 
-    socket.on("playback_sync", (state) => {
-      setPgm((prev) => ({ ...prev, ...state }));
+    // The Program source lost or regained its signal
+    socket.on("pgm_status", ({ status }) => {
+      setPgm((prev) => (prev ? { ...prev, status } : prev));
     });
 
     return () => socket.disconnect();
   }, [shareToken]);
 
-  // Sync video position when metadata loads
+  // Sync the video position when metadata loads (late joiners and live cuts)
   function syncTo(video, state) {
     const elapsed = Math.max(
       0,
       (Date.now() + offsetRef.current - (state.updatedAt || Date.now())) / 1000
     );
-    const rate = state.playbackRate || 1;
-    const target = (state.currentTime || 0) + elapsed * rate;
-
-    if (video.duration) {
-      video.currentTime = target % video.duration;
-    } else {
-      video.currentTime = target;
-    }
+    const target =
+      (state.currentTime || 0) + elapsed * (state.playbackRate || 1);
+    video.currentTime = video.duration ? target % video.duration : target;
   }
 
   // Play/pause + rate (position handled by syncTo)
   useEffect(() => {
-    if (!videoRef.current || !pgm) return;
     const video = videoRef.current;
+    if (!video || !pgm) return;
     if (typeof pgm.playbackRate === "number") video.playbackRate = pgm.playbackRate;
-
-    if (pgm.isPlaying !== false) {
-      video.play().catch(() => {});
-    } else {
-      video.pause();
-    }
+    if (pgm.isPlaying !== false) video.play().catch(() => { });
+    else video.pause();
   }, [pgm]);
 
   function handleEnableAudio() {
     if (videoRef.current) {
       videoRef.current.muted = false;
-      videoRef.current.play().catch(() => {});
+      videoRef.current.play().catch(() => { });
       setHasAudio(true);
     }
   }
+
+  const down = pgm?.status === "down";
 
   return (
     <div className="viewer-shell">
@@ -86,8 +86,38 @@ function ViewerPage() {
         {pgm && <div className="live-pill">● LIVE</div>}
       </div>
 
-      {/* Video */}
-      {pgm ? (
+{/* Video / Stream state */}
+      {invalid ? (
+        <div className="waiting">
+          <h2 style={{ fontWeight: 800, letterSpacing: 0 }}>This link is not valid</h2>
+          <p style={{ marginTop: 8, fontSize: 12 }}>
+            Ask the director for a new QR code.
+          </p>
+        </div>
+      ) : pgm && down ? (
+        <div
+          style={{
+            width: "100%",
+            maxWidth: 900,
+            aspectRatio: "16 / 9",
+            background: BARS,
+            display: "grid",
+            placeItems: "center",
+          }}
+        >
+          <span
+            style={{
+              background: "rgba(0,0,0,.8)",
+              padding: "6px 14px",
+              borderRadius: 4,
+              fontFamily: "var(--font-mono)",
+              letterSpacing: 2,
+            }}
+          >
+            NO SIGNAL
+          </span>
+        </div>
+      ) : pgm ? (
         <video
           key={pgm.pgmSourceId}
           ref={videoRef}
@@ -108,7 +138,7 @@ function ViewerPage() {
       )}
 
       {/* Tap to unmute */}
-      {pgm && !hasAudio && (
+      {pgm && !down && !hasAudio && (
         <button className="unmute" onClick={handleEnableAudio}>
           🔊 Tap to Enable Audio
         </button>
