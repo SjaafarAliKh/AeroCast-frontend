@@ -162,6 +162,13 @@ function ProductionDetails() {
     return () => socket.disconnect();
   }, [production?.shareToken]);
 
+  useEffect(() => {
+    return () => {
+      clearInterval(timerRef.current);
+      clearTimeout(timerRef.current);
+    };
+  }, []);
+
   // Load existing take logs
   useEffect(() => {
     if (!production) return;
@@ -240,14 +247,7 @@ function ProductionDetails() {
     });
   }
 
-  function enableControlRoomAudio() {
-    // Unmute all monitor videos (PVW + PGM)
-    document.querySelectorAll('.monitor video').forEach((v) => {
-      v.muted = false;
-      v.play().catch(() => { });
-    });
-    setAudioEnabled(true);
-  }
+
 
   function handleTbar(value) {
     const v = Math.max(0, Math.min(100, Number(value)));
@@ -257,6 +257,27 @@ function ProductionDetails() {
       setTbar(0);
     }
   }
+
+  function applyMonitorAudio(enabled) {
+    document.querySelectorAll(".monitor video").forEach((v) => {
+      v.muted = !enabled;
+      if (enabled) {
+        v.play().catch(() => { });
+      }
+    });
+  }
+
+  function toggleControlRoomAudio() {
+    setAudioEnabled((prev) => {
+      const next = !prev;
+      applyMonitorAudio(next);
+      return next;
+    });
+  }
+
+  useEffect(() => {
+    applyMonitorAudio(audioEnabled);
+  }, [audioEnabled, pvwId, pgmId, fadeTo?._id]);
 
   function selectPvw(sourceId) {
     setPvwId(sourceId);
@@ -315,7 +336,7 @@ function ProductionDetails() {
     timerRef.current = interval;
   }
 
-  // Keyboard shortcuts: 1-9 select PVW, Space = CUT, A = AUTO
+  // Keyboard shortcuts: 1-9 select PVW, Space = CUT, A = AUTO, M = Audio toggle  
   useEffect(() => {
     function onKey(e) {
       const tag = e.target.tagName;
@@ -332,13 +353,15 @@ function ProductionDetails() {
         handleCut();
       } else if (e.key.toLowerCase() === "a") {
         handleAuto();
+      } else if (e.key.toLowerCase() === "m") {
+        toggleControlRoomAudio();
       } else if (/^[1-9]$/.test(e.key) && sources[Number(e.key) - 1]) {
         selectPvw(sources[Number(e.key) - 1]._id);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sources, pvw, pgm]);
+  }, [sources, pvw, pgm, fadeTo, toggleControlRoomAudio]);
 
   if (error && !production) return <div className="cr-shell"><div className="auth-card err">{error}</div></div>;
   if (!production) return <div className="cr-shell"><p style={{ color: "var(--text-muted)" }}>Loading...</p></div>;
@@ -382,12 +405,13 @@ function ProductionDetails() {
           </div>
           <div className="chip">{pgm ? "LIVE" : production.status.toUpperCase()}</div>
           <button
+            type="button"
             className={`btn btn-ghost ${audioEnabled ? "is-on" : ""}`}
-            onClick={enableControlRoomAudio}
-            disabled={audioEnabled}
-            title="Enable control room audio (unmute PVW/PGM)"
+            onClick={toggleControlRoomAudio}
+            aria-pressed={audioEnabled}
+            title={audioEnabled ? "Mute control room audio" : "Unmute control room audio"}
           >
-            {audioEnabled ? "🔊 Audio On" : "🔇 Enable Audio"}
+            {audioEnabled ? "🔊 Audio On" : "🔇 Audio Muted"}
           </button>
           <div className="cr-tc" aria-label="Time on air">{tc}</div>
         </div>
@@ -405,6 +429,38 @@ function ProductionDetails() {
       <div className="monitors">
         <Monitor kind="pvw" source={pvw} />
         <Monitor kind="pgm" source={pgm} fadeTo={fadeTo} fading={fading} tbar={tbar} />
+      </div>
+
+      {/* 4-CAM Sources */}
+      <div className="src-grid" style={{ marginTop: 16 }}>
+        {sources.map((src) => {
+          const isPgm = src._id === pgmId;
+          const isPvw = src._id === pvwId;
+          const status = isPgm ? "PGM" : isPvw ? "PVW" : "STBY";
+          const className = isPgm ? "is-pgm" : isPvw ? "is-pvw" : "";
+          return (
+            <div key={src._id} className={`src-card ${className}`}>
+              <div className="src-thumb">
+                {src.status === "down" ? (
+                  <div className="bars">
+                    <span>NO SIGNAL</span>
+                  </div>
+                ) : (
+                  <video
+                    key={src._id}
+                    src={src.videoUrl}
+                    autoPlay
+                    muted
+                    loop
+                    playsInline
+                  />
+                )}
+                <span className={`src-tally ${className}`}>{status}</span>
+              </div>
+              <div className="src-label">{src.name}</div>
+            </div>
+          );
+        })}
       </div>
 
       {/* Switcher */}
@@ -431,8 +487,7 @@ function ProductionDetails() {
         </div>
       </div>
 
-      <div className="cr-hint">Keys: 1-9 select PVW · Space CUT · A AUTO</div>
-
+      <div className="cr-hint">Keys: 1-9 select PVW · Space CUT · A AUTO · M Audio</div>
 
       {/* Add Source */}
       <div className="panel" style={{ marginTop: 20 }}>
