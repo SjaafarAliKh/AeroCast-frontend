@@ -1,38 +1,52 @@
-# AeroCast Frontend
+# AeroCast — Frontend
 
 ## Overview
-React frontend for **AeroCast**, a simulator of a TV broadcast control room (OB Van). Directors register, sign in, manage their live productions from a dashboard, and add the video sources (CAM1, CAM2, EVS Replay) for each broadcast. The control room and audience view are planned on top of it.
+React (Vite) frontend for **AeroCast**, a real-time OB Van Control Room Simulator. Directors create productions, add video sources, switch between Preview (PVW) and Program (PGM), and share a QR code so the audience can watch the live Program feed on their phones.
 
-## Related Links
-- **Live App:** [Insert Render URL]
-- **Backend Repository:** [Insert Backend GitHub Link]
+## Live Application
+- **Frontend:** https://aerocast-frontend.onrender.com
+- **Backend API:** https://aerocast-backend.onrender.com
+- **Backend Repository:** https://github.com/SjaafarAliKh/AeroCast-backend
 
 ## Screenshots
-- Sign In: [Insert Image]
-- Dashboard: [Insert Image]
-- Production Sources: [Insert Image]
+- **Sign In:** [Insert Screenshot]
+- **Dashboard:** [Insert Screenshot]
+- **Control Room:** [Insert Screenshot]
+- **Viewer (Phone):** [Insert Screenshot]
 
 ## Technologies Used
-- React (Vite)
+- React 19
+- Vite
 - React Router v7
-- Axios
-- Context API
-- Custom CSS
+- Axios (with request + response interceptors)
+- Context API (AuthContext)
+- Socket.io-client (`/viewer` + `/control`)
+- qrcode.react (audience QR)
+- Custom CSS (Design System — dark broadcast studio theme)
 
 ## Features
-- JWT authentication with the token stored in `localStorage`
-- Protected routes
-- Production dashboard with full CRUD
-- Source form to add, edit and delete the sources of a production
+- User registration and login (JWT in localStorage)
+- Protected routes (ProtectedRoute component)
+- Production CRUD UI (create, list, delete)
+- Source CRUD UI (add, update status, delete)
+- Control Room: PVW + PGM monitors, CUT, AUTO, T-Bar, Audio toggle, 4-CAM thumbnails, Timecode (SMPTE), Hotkeys (1-9 / Space / A / M)
+- Viewer page: PGM only, tap-to-unmute, late-joiner sync via serverTime
+- Color bars for `down` sources (both Control Room and Viewer)
+- Invalid link handling (`room_error`)
+- Auto-logout on 401 (axios response interceptor)
+- Dark broadcast studio design (Tally, UMD bar, glow effects)
+- AeroCast logo, favicons, OG meta tags, Montserrat brand font
 
 ## Project Structure
 ```text
 src/
-├── components/      # ProtectedRoute and shared UI
+├── assets/          # AeroCast logos (SVG)
+├── components/      # Navbar, ProtectedRoute
 ├── context/         # AuthContext
-├── pages/           # Sign in, Sign up, Dashboard, Production details
-├── services/        # Axios API calls
+├── pages/           # Signin, Signup, Dashboard, ProductionDetails, ViewerPage
+├── services/        # api, authService, productionService, socketService
 ├── App.jsx
+├── index.css        # Design System (Broadcast Studio)
 └── main.jsx
 ```
 
@@ -40,69 +54,75 @@ src/
 
 ### Prerequisites
 - Node.js
-- The backend API running locally or deployed
+- The backend API must be running: [https://aerocast-backend.onrender.com](https://aerocast-backend.onrender.com) (or local `http://localhost:3000`)
 
 ### Installation
 1. Clone the repository
 ```bash
-git clone [Insert Frontend GitHub Link]
-cd aerocast-frontend
+git clone https://github.com/SjaafarAliKh/AeroCast-frontend.git
+cd AeroCast-frontend
 ```
+
 2. Install dependencies
 ```bash
 npm install
 ```
-3. Create a `.env` file in the root directory
+
+3. Create the environment file
+
+Create `.env` in the root directory:
 ```env
 VITE_BACK_END_SERVER_URL=http://localhost:3000
 ```
-Do not add a trailing slash.
+
+*(Do not add a trailing slash).*
 
 4. Start the development server
 ```bash
 npm run dev
 ```
-Open `http://localhost:5173`.
+
+Go to: `http://localhost:5173`
 
 ## Application Routes
 | Route | Page | Access |
-| :--- | :--- | :--- |
-| /sign-up | Registration | Public |
-| /sign-in | Login | Public |
-| /dashboard | My productions | Authenticated |
-| /productions/:id | Production details and sources | Owner |
-
-## Authentication Flow
-1. The user signs in and the API returns a JWT.
-2. The token is saved in `localStorage` and `AuthContext` stores the user.
-3. An Axios interceptor attaches the token to every request.
-4. Protected routes redirect unauthenticated users to the sign-in page.
-5. On refresh, the app restores the session from the saved token.
+|-------|------|--------|
+| `/` | Home (redirects to sign-in or dashboard) | Public |
+| `/sign-up` | Registration page | Public |
+| `/sign-in` | Login page | Public |
+| `/watch/:shareToken` | Viewer (PGM only) | Public |
+| `/dashboard` | My Productions | Authenticated |
+| `/productions/:id` | Control Room | Authenticated (owner) |
+| `*` | Redirect to `/` | Public |
 
 ## User Stories
-| ID | As a... | I want to... | So that... | Priority |
-| :--- | :--- | :--- | :--- | :--- |
-| 1 | Visitor | sign up with a username, email, password and role | I can access the control room | MVP |
-| 2 | User | sign in and sign out securely | my productions stay protected | MVP |
-| 3 | Director | create a production with a title | I can prepare a live broadcast | MVP |
-| 4 | Director | view my dashboard and edit or delete my productions | I can manage and clean up my shows | MVP |
-| 5 | Engineer | add a camera source with a name, video URL and type | the director has material to switch between | MVP |
-| 6 | Engineer | update a source status (ok or down) | the director knows which sources are usable | MVP |
-| 7 | Replay Operator | add an EVS replay source | the director can cut to instant replays | MVP |
-| 8 | Director | put any source on Preview (PVW) without airing it | I can prepare the next shot safely | MVP |
-| 9 | Director | cut a source from PVW to Program (PGM) | the audience sees the new shot instantly | MVP |
-| 10 | Director | have every cut recorded in a take log | I can review how the show was run | MVP |
-| 11 | Director | generate a share link and QR code for my production | the audience can join from their phones | MVP |
-| 12 | Viewer | watch only the PGM output with no controls | I can follow the live show on my phone | MVP |
-| 13 | Viewer | see the current program immediately when I join late | I do not miss what is on air | MVP |
-| 14 | Director | use an AUTO crossfade between PVW and PGM | transitions look smooth and professional | Stretch |
-| 15 | Engineer | simulate a link failure and re-route to a backup source | the broadcast continues without interruption | Stretch |
+| # | As a... | I want to... | So that... |
+|---|---------|--------------|------------|
+| 1 | Visitor | sign up (username, email, password, role) | I can use the control room |
+| 2 | User | sign in and sign out securely | my productions are protected |
+| 3 | Director | create a production | I can prepare a broadcast |
+| 4 | Director | see my productions list | I can open the one I need |
+| 5 | Director | edit or delete a production I own | I can fix mistakes / remove old shows |
+| 6 | Director | add sources (CAM1, CAM2, EVS) | I have material to switch between |
+| 7 | Director | set a source to PVW | I can prepare the next shot safely |
+| 8 | Director | cut PVW → PGM with CUT | the audience sees the new shot |
+| 9 | Director | use AUTO (1s crossfade) | transitions look smooth |
+| 10 | Director | view the TakeLog | I can review show history |
+| 11 | Director | show a QR code | viewers can join quickly |
+| 12 | Viewer | scan QR and see PGM only | I can watch on my phone |
+| 13 | Viewer | tap to enable audio | I can hear the broadcast |
+| 14 | Viewer | join late and see current PGM | I don't miss the live shot |
+| 15 | Director | see my role in the UI | I know who I am signed in as |
 
-## Future Enhancements
-- Socket.io client for real-time control room and audience sync
-- HTML5 video player for the PVW and PGM monitors
-- Web Audio API for the audio mixer and PFL
-- Dark mode
+## Future Enhancements (Stretch Goals)
+- Replay Operator UI (EVS slow-motion controls)
+- Engineer UI (link failure / transmission status)
+- DSK / Scorebug overlay (Canvas)
+- Web Audio API (PFL + VU meters)
+- T-Bar manual crossfade (full implementation)
 
 ## Author
-Sayed Jaafar ([SjaafarAliKh](https://github.com/SjaafarAliKh)). Final project of the Software Engineering Bootcamp at General Assembly.
+Sayed Jaafar ([SjaafarAliKh](https://github.com/SjaafarAliKh)).
+
+## Credits
+Built as the final project of the Software Engineering Bootcamp at General Assembly Middle East.
