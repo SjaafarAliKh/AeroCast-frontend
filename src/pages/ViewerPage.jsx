@@ -12,8 +12,10 @@ function ViewerPage() {
   const [connected, setConnected] = useState(false);
   const [hasAudio, setHasAudio] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const [transition, setTransition] = useState(null);
 
   const videoRef = useRef(null);
+  const nextVideoRef = useRef(null);
   const socketRef = useRef(null);
   const offsetRef = useRef(0); // serverTime - localTime (ms)
 
@@ -34,6 +36,25 @@ function ViewerPage() {
       if (state.serverTime) {
         offsetRef.current = state.serverTime - Date.now();
       }
+
+      if (
+        state.transitionType === "AUTO" &&
+        state.previousVideoUrl &&
+        state.transitionDuration > 0
+      ) {
+        setTransition({
+          previousVideoUrl: state.previousVideoUrl,
+          previousSourceId: state.previousSourceId,
+          currentTime: state.previousCurrentTime,
+          playbackRate: state.previousPlaybackRate,
+          isPlaying: state.previousIsPlaying,
+          updatedAt: state.previousUpdatedAt,
+          duration: state.transitionDuration,
+        });
+      } else {
+        setTransition(null);
+      }
+
       setPgm(state);
     });
 
@@ -45,15 +66,41 @@ function ViewerPage() {
     return () => socket.disconnect();
   }, [shareToken]);
 
+  // Keep the previous video available until the crossfade finishes
+  useEffect(() => {
+    if (!transition) return;
+
+    const timer = setTimeout(() => {
+      setTransition(null);
+    }, transition.duration);
+
+    return () => clearTimeout(timer);
+  }, [transition]);
+
   // Sync the video position when metadata loads (late joiners and live cuts)
   function syncTo(video, state) {
-    const elapsed = Math.max(
-      0,
-      (Date.now() + offsetRef.current - (state.updatedAt || Date.now())) / 1000
-    );
+    const playbackRate = state.playbackRate ?? 1;
+
+    const elapsed =
+      state.isPlaying === false
+        ? 0
+        : Math.max(
+          0,
+          (Date.now() +
+            offsetRef.current -
+            (state.updatedAt || Date.now())) / 1000
+        );
+
     const target =
-      (state.currentTime || 0) + elapsed * (state.playbackRate || 1);
-    video.currentTime = video.duration ? target % video.duration : target;
+      (state.currentTime ?? 0) + elapsed * playbackRate;
+
+    video.playbackRate = playbackRate;
+
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      video.currentTime = target % video.duration;
+    } else {
+      video.currentTime = target;
+    }
   }
 
   // Play/pause + rate (position handled by syncTo)
@@ -86,7 +133,7 @@ function ViewerPage() {
         {pgm && <div className="live-pill">● LIVE</div>}
       </div>
 
-{/* Video / Stream state */}
+      {/* Video / Stream state */}
       {invalid ? (
         <div className="waiting">
           <h2 style={{ fontWeight: 800, letterSpacing: 0 }}>This link is not valid</h2>
@@ -118,16 +165,67 @@ function ViewerPage() {
           </span>
         </div>
       ) : pgm ? (
-        <video
-          key={pgm.pgmSourceId}
-          ref={videoRef}
-          src={pgm.videoUrl}
-          autoPlay
-          loop
-          playsInline
-          muted={!hasAudio}
-          onLoadedMetadata={(e) => syncTo(e.currentTarget, pgm)}
-        />
+        <div
+          style={{
+            position: "relative",
+            width: "100%",
+            maxWidth: 900,
+            aspectRatio: "16 / 9",
+            overflow: "hidden",
+            background: "#000",
+          }}
+        >
+          {/* Previous video */}
+          {transition && (
+            <video
+              key={`previous-${transition.previousSourceId}`}
+              ref={nextVideoRef}
+              src={transition.previousVideoUrl}
+              autoPlay
+              loop
+              playsInline
+              muted
+              onLoadedMetadata={(e) =>
+                syncTo(e.currentTarget, {
+                  currentTime: transition.currentTime,
+                  playbackRate: transition.playbackRate,
+                  isPlaying: transition.isPlaying,
+                  updatedAt: transition.updatedAt,
+                })
+              }
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+              }}
+            />
+          )}
+
+          {/* Current / new PGM video */}
+          <video
+            key={pgm.pgmSourceId}
+            ref={videoRef}
+            src={pgm.videoUrl}
+            autoPlay
+            loop
+            playsInline
+            muted={!hasAudio}
+            onLoadedMetadata={(e) => syncTo(e.currentTarget, pgm)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              opacity: transition ? 0 : 1,
+              animation: transition
+                ? `viewerCrossfade ${transition.duration}ms ease-in-out forwards`
+                : "none",
+            }}
+          />
+        </div>
       ) : (
         <div className="waiting">
           <h2 style={{ fontWeight: 800, letterSpacing: 0 }}>Waiting for broadcast…</h2>
