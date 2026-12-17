@@ -1,12 +1,88 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "react-router";
-import { getSourcesByProduction, addSource } from "../services/productionService";
-import { createControlSocket } from "../services/socketService";
 import { QRCodeSVG } from "qrcode.react";
 import api from "../services/api";
+import {
+  getSourcesByProduction,
+  addSource,
+  updateSource,
+  deleteSource,
+  updateProduction,
+} from "../services/productionService";
+import { createControlSocket } from "../services/socketService";
+
+const pad = (n) => String(n).padStart(2, "0");
+
+// Timecode since the current Program source went on air (HH:MM:SS:FF at 25 fps)
+function useTimecode(startedAt) {
+  const [tc, setTc] = useState("00:00:00:00");
+  useEffect(() => {
+    if (!startedAt) {
+      setTc("00:00:00:00");
+      return;
+    }
+    const start = new Date(startedAt).getTime();
+    const timer = setInterval(() => {
+      const ms = Math.max(0, Date.now() - start);
+      const s = Math.floor(ms / 1000);
+      setTc(
+        `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(
+          s % 60
+        )}:${pad(Math.floor((ms % 1000) / 40))}`
+      );
+    }, 40);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  return tc;
+}
+
+// One monitor (PVW or PGM) with a label bar. A "down" source shows color bars.
+function Monitor({ kind, source, fadeTo, fading, tbar = 0 }) {
+  const down = source && source.status === "down";
+  return (
+    <div className={`monitor ${kind}`}>
+      <div className="tag">{kind.toUpperCase()}</div>
+      {!source && <div className="empty">No source</div>}
+      {source && !down && (
+        <video
+          key={source._id}
+          src={source.videoUrl}
+          autoPlay
+          muted
+          loop
+          playsInline
+        />
+      )}
+      {down && (
+        <div className="bars">
+          <span>NO SIGNAL</span>
+        </div>
+      )}
+      {fadeTo && (
+        <video
+          key={`fade-${fadeTo._id}`}
+          className={`cr-fade ${fading ? "go" : ""}`}
+          style={{ opacity: tbar / 100 }}
+          src={fadeTo.videoUrl}
+          autoPlay
+          muted
+          loop
+          playsInline
+        />
+      )}
+      {kind === "pgm" && source && <span className="air">ON AIR</span>}
+      <div className="umd">
+        <span>{kind.toUpperCase()}</span>
+        <span className={`tally ${kind}`}>{kind.toUpperCase()}</span>
+        <span>{source?.name || "—"}</span>
+      </div>
+    </div>
+  );
+}
 
 function ProductionDetails() {
   const { id } = useParams();
+
   const [production, setProduction] = useState(null);
   const [sources, setSources] = useState([]);
   const [error, setError] = useState("");
@@ -17,25 +93,39 @@ function ProductionDetails() {
   const [type, setType] = useState("camera");
 
   // Control room
-  const [pvwSource, setPvwSource] = useState(null);
-  const [pgmSource, setPgmSource] = useState(null);
+  const [pvwId, setPvwId] = useState(null);
+  const [pgmId, setPgmId] = useState(null);
+  const [fadeTo, setFadeTo] = useState(null);
+  const [fading, setFading] = useState(false);
+
   const [socketConnected, setSocketConnected] = useState(false);
-  const socketRef = useRef(null);
   const [takeLogs, setTakeLogs] = useState([]);
+
+  const socketRef = useRef(null);
+  const timerRef = useRef(null);
+
+  const pvw = sources.find((s) => s._id === pvwId) || null;
+  const pgm = sources.find((s) => s._id === pgmId) || null;
+  const tc = useTimecode(pgm ? production?.programStartedAt : null);
+
+  const [title, setTitle] = useState("");
+  const [showPhone, setShowPhone] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [tbar, setTbar] = useState(0);
 
   async function loadData() {
     try {
       const prodRes = await api.get(`/productions/${id}`);
       setProduction(prodRes.data);
+      setTitle(prodRes.data.title);
 
       const srcRes = await getSourcesByProduction(id);
       setSources(srcRes);
 
-      // Load the PGM source saved on the server (if any)
-      if (prodRes.data.pgmSourceId) {
-        const pgm = srcRes.find((s) => s._id === prodRes.data.pgmSourceId);
-        setPgmSource(pgm || null);
-      }
+      // Load the PGM/PVW source saved on the server (if any)
+      setPgmId(prodRes.data.pgmSourceId || null);
+      setPvwId(prodRes.data.pvwSourceId || null);
     } catch {
       setError("Failed to load data.");
     }
@@ -77,8 +167,19 @@ function ProductionDetails() {
     if (!production) return;
     api.get(`/productions/${id}/takes`)
       .then((res) => setTakeLogs(res.data))
-      .catch(() => {});
+      .catch(() => { });
   }, [production, id]);
+
+  // Send a control event; shows an error if the socket is not connected
+  function emit(event, payload) {
+    const s = socketRef.current;
+    if (!s?.connected) {
+      setError("Not connected to the server.");
+      return false;
+    }
+    s.emit(event, { productionId: id, ...payload });
+    return true;
+  }
 
   async function handleAddSource(e) {
     e.preventDefault();
@@ -92,42 +193,154 @@ function ProductionDetails() {
     }
   }
 
-  function handleCut() {
-    if (!pvwSource) return;
-    if (!socketRef.current?.connected) {
-      return setError("Not connected to the server.");
+  async function toggleStatus(src) {
+    try {
+      const updated = await updateSource(src._id, {
+        status: src.status === "down" ? "ok" : "down",
+      });
+      setSources((prev) =>
+        prev.map((s) => (s._id === updated._id ? updated : s))
+      );
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to update the source.");
     }
+  }
 
-    setPgmSource(pvwSource);
-    socketRef.current.emit("cut_pgm", {
-      productionId: id,
-      sourceId: pvwSource._id,
-      currentTime: 0,
-      playbackRate: 1,
-      isPlaying: true,
+  async function handleDeleteSource(src) {
+    if (!window.confirm(`Delete source ${src.name}?`)) return;
+    try {
+      await deleteSource(src._id);
+      setSources((prev) => prev.filter((s) => s._id !== src._id));
+      if (pgmId === src._id) setPgmId(null);
+      if (pvwId === src._id) setPvwId(null);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to delete the source.");
+    }
+  }
+
+  async function saveTitle() {
+    const next = title.trim();
+    if (!next || next === production.title) {
+      setTitle(production.title);
+      return;
+    }
+    try {
+      const updated = await updateProduction(id, { title: next });
+      setProduction((p) => ({ ...p, title: updated.title }));
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to rename the production.");
+      setTitle(production.title);
+    }
+  }
+
+  function copyLink(url) {
+    navigator.clipboard?.writeText(url).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
     });
   }
 
-  function handleAuto() {
-    if (!pvwSource) return;
-    if (!socketRef.current?.connected) {
-      return setError("Not connected to the server.");
-    }
-
-    setTimeout(() => {
-      setPgmSource(pvwSource);
-      socketRef.current.emit("auto_pgm", {
-        productionId: id,
-        sourceId: pvwSource._id,
-        currentTime: 0,
-        playbackRate: 1,
-        isPlaying: true,
-        durationMs: 1000,
-      });
-    }, 1000);
+  function enableControlRoomAudio() {
+    // Unmute all monitor videos (PVW + PGM)
+    document.querySelectorAll('.monitor video').forEach((v) => {
+      v.muted = false;
+      v.play().catch(() => { });
+    });
+    setAudioEnabled(true);
   }
 
-  if (error) return <div className="cr-shell"><div className="auth-card err">{error}</div></div>;
+  function handleTbar(value) {
+    const v = Math.max(0, Math.min(100, Number(value)));
+    setTbar(v);
+    if (v >= 100) {
+      handleCut();
+      setTbar(0);
+    }
+  }
+
+  function selectPvw(sourceId) {
+    setPvwId(sourceId);
+    // Persist the preview source (silent if the socket is offline)
+    if (socketRef.current?.connected) {
+      socketRef.current.emit("set_pvw", { productionId: id, sourceId });
+    }
+  }
+
+  function takeToPgm(sourceId, action) {
+    if (sourceId === pgmId) return false;
+    const event = action === "AUTO" ? "auto_pgm" : "cut_pgm";
+    if (!emit(event, { sourceId, currentTime: 0, playbackRate: 1, isPlaying: true }))
+      return false;
+    setPgmId(sourceId);
+    setProduction((p) => ({
+      ...p,
+      pgmSourceId: sourceId,
+      programStartedAt: new Date().toISOString(),
+    }));
+    return true;
+  }
+
+  // CUT: PVW goes to PGM and the old PGM goes to PVW (like a real switcher)
+  function handleCut() {
+    if (!pvw || fadeTo) return;
+    const previous = pgmId;
+    if (takeToPgm(pvw._id, "CUT") && previous) selectPvw(previous);
+  }
+
+  // AUTO: one second crossfade, then the take is sent to the server
+  function handleAuto() {
+    if (!pvw || fadeTo) return;
+    if (!socketRef.current?.connected) {
+      setError("Not connected to the server.");
+      return;
+    }
+    const target = pvw;
+    const previous = pgmId;
+    setFadeTo(target);
+    setTbar(0);
+    // Animate tbar 0 → 100 over 1s
+    let v = 0;
+    const step = 100 / 50; // 50 frames = 1s
+    const interval = setInterval(() => {
+      v += step;
+      if (v >= 100) {
+        clearInterval(interval);
+        if (takeToPgm(target._id, "AUTO") && previous) selectPvw(previous);
+        setFadeTo(null);
+        setTbar(0);
+      } else {
+        setTbar(Math.round(v));
+      }
+    }, 20);
+    timerRef.current = interval;
+  }
+
+  // Keyboard shortcuts: 1-9 select PVW, Space = CUT, A = AUTO
+  useEffect(() => {
+    function onKey(e) {
+      const tag = e.target.tagName;
+      if (
+        ["INPUT", "TEXTAREA", "SELECT"].includes(tag) ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      )
+        return;
+      if (e.code === "Space") {
+        if (tag === "BUTTON") return;
+        e.preventDefault();
+        handleCut();
+      } else if (e.key.toLowerCase() === "a") {
+        handleAuto();
+      } else if (/^[1-9]$/.test(e.key) && sources[Number(e.key) - 1]) {
+        selectPvw(sources[Number(e.key) - 1]._id);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sources, pvw, pgm]);
+
+  if (error && !production) return <div className="cr-shell"><div className="auth-card err">{error}</div></div>;
   if (!production) return <div className="cr-shell"><p style={{ color: "var(--text-muted)" }}>Loading...</p></div>;
 
   const viewerUrl = `${window.location.origin}/watch/${production.shareToken}`;
@@ -147,79 +360,79 @@ function ProductionDetails() {
       </Link>
 
       <div className="cr-header" style={{ marginTop: 12 }}>
+        {/* Production title */}
+
         <div>
           <div className="title-sub">Control Room</div>
-          <h1>{production.title}</h1>
+          <input
+            className="cr-title-input"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={saveTitle}
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            aria-label="Production title"
+          />
         </div>
+
+        {/* Connection, Audio and Timecode */}
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
           <div className="chip">
             <span className={`dot ${socketConnected ? "on" : "off"}`} />
             {socketConnected ? "CONNECTED" : "DISCONNECTED"}
           </div>
-          <div className="chip">{production.status.toUpperCase()}</div>
+          <div className="chip">{pgm ? "LIVE" : production.status.toUpperCase()}</div>
+          <button
+            className={`btn btn-ghost ${audioEnabled ? "is-on" : ""}`}
+            onClick={enableControlRoomAudio}
+            disabled={audioEnabled}
+            title="Enable control room audio (unmute PVW/PGM)"
+          >
+            {audioEnabled ? "🔊 Audio On" : "🔇 Enable Audio"}
+          </button>
+          <div className="cr-tc" aria-label="Time on air">{tc}</div>
         </div>
       </div>
 
+      {/* Error message */}
+      {error && (
+        <div className="cr-error" role="alert">
+          <span>{error}</span>
+          <button onClick={() => setError("")} aria-label="Dismiss">×</button>
+        </div>
+      )}
+
       {/* Monitors */}
       <div className="monitors">
-        <div className={`monitor ${pvwSource ? "pvw" : ""}`}>
-          <div className="tag">PVW</div>
-          {pvwSource ? (
-            <video key={pvwSource._id} src={pvwSource.videoUrl} autoPlay muted loop playsInline />
-          ) : (
-            <div className="empty">No Source Selected</div>
-          )}
-          <div className="umd">
-            <span>PREVIEW</span>
-            <span className="tally pvw">PVW</span>
-            <span>{pvwSource?.name || "—"}</span>
-          </div>
-        </div>
-
-        <div className={`monitor ${pgmSource ? "pgm" : ""}`}>
-          <div className="tag">PGM</div>
-          {pgmSource ? (
-            <video key={pgmSource._id} src={pgmSource.videoUrl} autoPlay muted loop playsInline />
-          ) : (
-            <div className="empty">ON AIR — No Source</div>
-          )}
-          <div className="umd">
-            <span>PROGRAM</span>
-            <span className="tally pgm">PGM</span>
-            <span>{pgmSource?.name || "—"}</span>
-          </div>
-        </div>
+        <Monitor kind="pvw" source={pvw} />
+        <Monitor kind="pgm" source={pgm} fadeTo={fadeTo} fading={fading} tbar={tbar} />
       </div>
 
       {/* Switcher */}
       <div className="switcher">
-        <button className="btn btn-danger" onClick={handleCut} disabled={!pvwSource}>
-          CUT → PGM
+        <button className="btn btn-danger" onClick={handleCut} disabled={!pvw || !!fadeTo}>
+          CUT
         </button>
-        <button className="btn btn-amber" onClick={handleAuto} disabled={!pvwSource}>
-          AUTO (1s)
+        <button className="btn btn-amber" onClick={handleAuto} disabled={!pvw || !!fadeTo}>
+          AUTO
         </button>
+        <div className="tbar-wrap">
+          <label htmlFor="tbar" className="tbar-label">T-BAR</label>
+          <input
+            id="tbar"
+            type="range"
+            min="0"
+            max="100"
+            value={tbar}
+            onChange={(e) => handleTbar(e.target.value)}
+            disabled={!pvw || !!fadeTo}
+            className="tbar-slider"
+          />
+          <span className="tbar-value">{tbar}%</span>
+        </div>
       </div>
 
-      {/* Sources */}
-      <div className="panel" style={{ marginTop: 24 }}>
-        <div className="panel-title">Available Sources</div>
-        {sources.length === 0 ? (
-          <p style={{ color: "var(--text-muted)" }}>No sources yet. Add one below.</p>
-        ) : (
-          <div className="src-grid">
-            {sources.map((src) => (
-              <div key={src._id} className={`src-card ${pvwSource?._id === src._id ? "active" : ""}`}>
-                <h4>{src.name}</h4>
-                <div className="t">{src.type}</div>
-                <button className="btn btn-success" style={{ width: "100%", padding: "6px 10px", fontSize: 12 }} onClick={() => setPvwSource(src)}>
-                  Set to PVW
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <div className="cr-hint">Keys: 1-9 select PVW · Space CUT · A AUTO</div>
+
 
       {/* Add Source */}
       <div className="panel" style={{ marginTop: 20 }}>
@@ -245,6 +458,52 @@ function ProductionDetails() {
         </form>
       </div>
 
+      {/* Sources */}
+      <div className="panel" style={{ marginTop: 20 }}>
+        <div className="panel-title">Available Sources</div>
+        {sources.length === 0 ? (
+          <p style={{ color: "var(--text-muted)" }}>No sources yet.</p>
+        ) : (
+          <div className="src-grid">
+            {sources.map((src) => (
+              <div
+                key={src._id}
+                className={`src-card ${pvwId === src._id ? "active" : ""}`}
+              >
+                <h4>{src.name}</h4>
+                <div className="t">{src.type}</div>
+                <span className={`status ${src.status}`}>
+                  {src.status === "down" ? "● OFF AIR" : "● SIGNAL OK"}
+                </span>
+                <button
+                  className="btn btn-success"
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12 }}
+                  onClick={() => selectPvw(src._id)}
+                >
+                  Set to PVW
+                </button>
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <button
+                    className="btn btn-ghost"
+                    style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
+                    onClick={() => toggleStatus(src)}
+                  >
+                    {src.status === "down" ? "Set OK" : "Set DOWN"}
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={() => handleDeleteSource(src)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* QR */}
       <div className="panel" style={{ marginTop: 20 }}>
         <div className="panel-title">Audience QR Code</div>
@@ -253,7 +512,30 @@ function ProductionDetails() {
             <QRCodeSVG value={viewerUrl} size={180} />
           </div>
           <div className="qr-link">{viewerUrl}</div>
+          <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 12 }}>
+            <button className="btn btn-ghost" onClick={() => copyLink(viewerUrl)}>
+              {copied ? "Copied" : "Copy link"}
+            </button>
+            <a className="btn btn-ghost" href={viewerUrl} target="_blank" rel="noreferrer">
+              Open
+            </a>
+          </div>
         </div>
+      </div>
+
+      {/* iframe preview */}
+      <div className="panel" style={{ marginTop: 20 }}>
+        <div className="panel-title">Audience Preview</div>
+        <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12, fontSize: 13, color: "var(--text-muted)" }}>
+          <input type="checkbox" checked={showPhone} onChange={(e) => setShowPhone(e.target.checked)} />
+          Show live preview (what viewers see)
+        </label>
+        {showPhone && (
+          <div className="cr-phone">
+            <div className="cr-phone-top">LIVE · AUDIENCE VIEW</div>
+            <iframe title="Audience preview" src={viewerUrl} allow="autoplay" />
+          </div>
+        )}
       </div>
 
       {/* TakeLog */}
