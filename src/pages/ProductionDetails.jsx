@@ -37,7 +37,7 @@ function useTimecode(startedAt) {
 }
 
 // One monitor (PVW or PGM) with a label bar. A "down" source shows color bars.
-function Monitor({ kind, source, fadeTo, fading, tbar = 0 }) {
+function Monitor({ kind, source, fadeTo, fading, tbar = 0, videoRef }) {
   const down = source && source.status === "down";
   return (
     <div className={`monitor ${kind}`}>
@@ -45,6 +45,7 @@ function Monitor({ kind, source, fadeTo, fading, tbar = 0 }) {
       {!source && <div className="empty">No source</div>}
       {source && !down && (
         <video
+          ref={videoRef}
           key={source._id}
           src={source.videoUrl}
           autoPlay
@@ -103,6 +104,7 @@ function ProductionDetails() {
 
   const socketRef = useRef(null);
   const timerRef = useRef(null);
+  const pvwVideoRef = useRef(null);
 
   const pvw = sources.find((s) => s._id === pvwId) || null;
   const pgm = sources.find((s) => s._id === pgmId) || null;
@@ -289,15 +291,35 @@ function ProductionDetails() {
 
   function takeToPgm(sourceId, action) {
     if (sourceId === pgmId) return false;
+
     const event = action === "AUTO" ? "auto_pgm" : "cut_pgm";
-    if (!emit(event, { sourceId, currentTime: 0, playbackRate: 1, isPlaying: true }))
+
+    // Capture the actual PVW playback state before switching
+    const video = pvwVideoRef.current;
+
+    const currentTime = video ? video.currentTime : 0;
+    const playbackRate = video ? video.playbackRate : 1;
+    const isPlaying = video ? !video.paused && !video.ended : true;
+
+    if (
+      !emit(event, {
+        sourceId,
+        currentTime,
+        playbackRate,
+        isPlaying,
+      })
+    ) {
       return false;
+    }
+
     setPgmId(sourceId);
+
     setProduction((p) => ({
       ...p,
       pgmSourceId: sourceId,
       programStartedAt: new Date().toISOString(),
     }));
+
     return true;
   }
 
@@ -427,7 +449,11 @@ function ProductionDetails() {
 
       {/* Monitors */}
       <div className="monitors">
-        <Monitor kind="pvw" source={pvw} />
+        <Monitor
+          kind="pvw"
+          source={pvw}
+          videoRef={pvwVideoRef}
+        />
         <Monitor kind="pgm" source={pgm} fadeTo={fadeTo} fading={fading} tbar={tbar} />
       </div>
 
