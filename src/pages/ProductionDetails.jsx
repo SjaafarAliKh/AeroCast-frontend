@@ -37,7 +37,7 @@ function useTimecode(startedAt) {
 }
 
 // One monitor (PVW or PGM) with a label bar. A "down" source shows color bars.
-function Monitor({ kind, source, fadeTo, fading, tbar = 0, videoRef }) {
+function Monitor({ kind, source, fadeTo, fading, tbar = 0, videoRef, fadeVideoRef, onVideoReady, onFadeReady }) {
   const down = source && source.status === "down";
   return (
     <div className={`monitor ${kind}`}>
@@ -52,6 +52,7 @@ function Monitor({ kind, source, fadeTo, fading, tbar = 0, videoRef }) {
           muted
           loop
           playsInline
+          onLoadedMetadata={onVideoReady}
         />
       )}
       {down && (
@@ -61,14 +62,15 @@ function Monitor({ kind, source, fadeTo, fading, tbar = 0, videoRef }) {
       )}
       {fadeTo && (
         <video
+          ref={fadeVideoRef}
           key={`fade-${fadeTo._id}`}
           className={`cr-fade ${fading ? "go" : ""}`}
-          style={{ opacity: tbar / 100 }}
           src={fadeTo.videoUrl}
           autoPlay
           muted
           loop
           playsInline
+          onLoadedMetadata={onFadeReady}
         />
       )}
       {kind === "pgm" && source && <span className="air">ON AIR</span>}
@@ -105,9 +107,26 @@ function ProductionDetails() {
   const socketRef = useRef(null);
   const timerRef = useRef(null);
   const pvwVideoRef = useRef(null);
+  const pgmVideoRef = useRef(null);
+  const fadeVideoRef = useRef(null);
+  const offsetRef = useRef(0);
+  const programSyncRef = useRef(null);
+  const previewAnchorRef = useRef(null);
+  const fadeLockRef = useRef(false);
+  const pgmIdRef = useRef(null);
+  const pvwIdRef = useRef(null);
+  const fadeToRef = useRef(null);
+  const sourceTimesRef = useRef({});
+
+  const [programSync, setProgramSync] = useState(null);
+  const [previewAnchor, setPreviewAnchor] = useState(null);
 
   const pvw = sources.find((s) => s._id === pvwId) || null;
   const pgm = sources.find((s) => s._id === pgmId) || null;
+  pgmIdRef.current = pgmId;
+  pvwIdRef.current = pvwId;
+  fadeToRef.current = fadeTo;
+  previewAnchorRef.current = previewAnchor;
   const tc = useTimecode(pgm ? production?.programStartedAt : null);
 
   const [title, setTitle] = useState("");
@@ -159,6 +178,24 @@ function ProductionDetails() {
 
     socket.on("take_logged", (log) => {
       setTakeLogs((prev) => [log, ...prev]);
+    });
+
+    socket.on("pgm_change", (state) => {
+      if (state?.serverTime) offsetRef.current = state.serverTime - Date.now();
+      programSyncRef.current = state;
+      setProgramSync(state);
+      if (!fadeLockRef.current && state?.pgmSourceId) {
+        setPgmId(String(state.pgmSourceId));
+        setProduction((p) =>
+          p
+            ? {
+                ...p,
+                pgmSourceId: state.pgmSourceId,
+                programStartedAt: new Date(state.updatedAt).toISOString(),
+              }
+            : p
+        );
+      }
     });
 
     return () => socket.disconnect();
@@ -282,6 +319,15 @@ function ProductionDetails() {
   }, [audioEnabled, pvwId, pgmId, fadeTo?._id]);
 
   function selectPvw(sourceId) {
+    const prevId = pvwIdRef.current;
+    const prevVideo = pvwVideoRef.current;
+    if (prevId && prevVideo && Number.isFinite(prevVideo.currentTime)) {
+      sourceTimesRef.current[prevId] = {
+        currentTime: prevVideo.currentTime,
+        updatedAt: Date.now(),
+      };
+    }
+
     setPvwId(sourceId);
     // Persist the preview source (silent if the socket is offline)
     if (socketRef.current?.connected) {
@@ -289,66 +335,157 @@ function ProductionDetails() {
     }
   }
 
-  function takeToPgm(sourceId, action) {
-    if (sourceId === pgmId) return false;
+  function expectedMediaTime(state, offsetMs = 0) {
+    const playbackRate = state.playbackRate ?? 1;
+    const elapsed =
+      state.isPlaying === false
+        ? 0
+        : Math.max(0, (Date.now() + offsetMs - (state.updatedAt || Date.now())) / 1000);
+    return (state.currentTime ?? 0) + elapsed * playbackRate;
+  }
 
-    const event = action === "AUTO" ? "auto_pgm" : "cut_pgm";
+  function seekVideo(video, state, offsetMs) {
+    if (!video || !state) return;
+    let target = expectedMediaTime(state, offsetMs);
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      target = target % video.duration;
+    }
+    if (!Number.isFinite(target)) return;
+    if (Math.abs((video.currentTime || 0) - target) > 0.25) {
+      video.currentTime = target;
+    }
+    if (typeof state.playbackRate === "number") video.playbackRate = state.playbackRate;
+    if (state.isPlaying !== false) video.play().catch(() => {});
+    else video.pause();
+  }
 
-    // Capture the actual PVW playback state before switching
+  function seekProgramVideo() {
+    const state = programSyncRef.current;
+    if (!state || String(state.pgmSourceId) !== String(pgmIdRef.current)) return;
+    seekVideo(pgmVideoRef.current, state, offsetRef.current);
+  }
+
+  function seekPreviewVideo() {
     const video = pvwVideoRef.current;
+    const currentPvwId = pvwIdRef.current;
+    if (!video || !currentPvwId) return;
 
+    const anchor = previewAnchorRef.current;
+    if (anchor && String(anchor.sourceId) === String(currentPvwId)) {
+      seekVideo(video, anchor, 0);
+      return;
+    }
+
+    const saved = sourceTimesRef.current[currentPvwId];
+    if (!saved) return;
+
+    const elapsed = Math.max(0, (Date.now() - saved.updatedAt) / 1000);
+    let target = (saved.currentTime || 0) + elapsed;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      target = target % video.duration;
+    }
+    if (Number.isFinite(target) && Math.abs((video.currentTime || 0) - target) > 0.25) {
+      video.currentTime = target;
+    }
+    video.play().catch(() => {});
+  }
+
+  function seekFadeVideo() {
+    const state = programSyncRef.current;
+    const incoming = fadeToRef.current;
+    if (!state || !incoming || String(state.pgmSourceId) !== String(incoming._id)) return;
+    seekVideo(fadeVideoRef.current, state, offsetRef.current);
+  }
+
+  useEffect(() => {
+    seekProgramVideo();
+  }, [programSync, pgmId]);
+
+  useEffect(() => {
+    seekPreviewVideo();
+  }, [previewAnchor, pvwId]);
+
+  useEffect(() => {
+    seekFadeVideo();
+  }, [programSync, fadeTo]);
+
+  function capturePgmAnchor(sourceId) {
+    if (!sourceId) return null;
+    const video = pgmVideoRef.current;
+    const currentTime = video ? video.currentTime : 0;
+    sourceTimesRef.current[sourceId] = {
+      currentTime,
+      updatedAt: Date.now(),
+    };
+    return {
+      sourceId,
+      currentTime,
+      playbackRate: video ? video.playbackRate : 1,
+      isPlaying: video ? !video.paused && !video.ended : true,
+      updatedAt: Date.now(),
+    };
+  }
+
+  function emitTake(sourceId, action) {
+    if (sourceId === pgmId) return false;
+    const video = pvwVideoRef.current;
     const currentTime = video ? video.currentTime : 0;
     const playbackRate = video ? video.playbackRate : 1;
     const isPlaying = video ? !video.paused && !video.ended : true;
+    const event = action === "AUTO" ? "auto_pgm" : "cut_pgm";
+    return emit(event, { sourceId, currentTime, playbackRate, isPlaying });
+  }
 
-    if (
-      !emit(event, {
-        sourceId,
-        currentTime,
-        playbackRate,
-        isPlaying,
-      })
-    ) {
-      return false;
-    }
-
+  function commitProgram(sourceId, previousId, anchor) {
     setPgmId(sourceId);
-
     setProduction((p) => ({
       ...p,
       pgmSourceId: sourceId,
       programStartedAt: new Date().toISOString(),
     }));
-
-    return true;
+    if (previousId && anchor) {
+      setPreviewAnchor(anchor);
+      selectPvw(previousId);
+    }
   }
 
   // CUT: PVW goes to PGM and the old PGM goes to PVW (like a real switcher)
   function handleCut() {
     if (!pvw || fadeTo) return;
     const previous = pgmId;
-    if (takeToPgm(pvw._id, "CUT") && previous) selectPvw(previous);
+    const anchor = capturePgmAnchor(previous);
+    if (!emitTake(pvw._id, "CUT")) return;
+    commitProgram(pvw._id, previous, anchor);
   }
 
-  // AUTO: one second crossfade, then the take is sent to the server
+  // AUTO: broadcast at the press, and run the one-second dissolve in parallel
   function handleAuto() {
     if (!pvw || fadeTo) return;
-    if (!socketRef.current?.connected) {
-      setError("Not connected to the server.");
-      return;
-    }
     const target = pvw;
     const previous = pgmId;
+    const anchor = capturePgmAnchor(previous);
+    if (!emitTake(target._id, "AUTO")) return;
+    fadeLockRef.current = true;
     setFadeTo(target);
     setTbar(0);
-    // Animate tbar 0 → 100 over 1s
+    requestAnimationFrame(() => setFading(true));
     let v = 0;
     const step = 100 / 50; // 50 frames = 1s
     const interval = setInterval(() => {
       v += step;
       if (v >= 100) {
         clearInterval(interval);
-        if (takeToPgm(target._id, "AUTO") && previous) selectPvw(previous);
+        const fadeTime = fadeVideoRef.current?.currentTime;
+        fadeLockRef.current = false;
+        setFading(false);
+        commitProgram(target._id, previous, anchor);
+        if (
+          pgmVideoRef.current &&
+          Number.isFinite(fadeTime) &&
+          Math.abs((pgmVideoRef.current.currentTime || 0) - fadeTime) > 0.25
+        ) {
+          pgmVideoRef.current.currentTime = fadeTime;
+        }
         setFadeTo(null);
         setTbar(0);
       } else {
@@ -453,8 +590,19 @@ function ProductionDetails() {
           kind="pvw"
           source={pvw}
           videoRef={pvwVideoRef}
+          onVideoReady={seekPreviewVideo}
         />
-        <Monitor kind="pgm" source={pgm} fadeTo={fadeTo} fading={fading} tbar={tbar} />
+        <Monitor
+          kind="pgm"
+          source={pgm}
+          fadeTo={fadeTo}
+          fading={fading}
+          tbar={tbar}
+          videoRef={pgmVideoRef}
+          fadeVideoRef={fadeVideoRef}
+          onVideoReady={seekProgramVideo}
+          onFadeReady={seekFadeVideo}
+        />
       </div>
 
       {/* 4-CAM Sources */}
@@ -464,6 +612,18 @@ function ProductionDetails() {
           const isPvw = src._id === pvwId;
           const status = isPgm ? "PGM" : isPvw ? "PVW" : "STBY";
           const className = isPgm ? "is-pgm" : isPvw ? "is-pvw" : "";
+          const syncVideo = (el) => {
+            if (!el) return;
+            if (isPgm && pgmVideoRef.current && Number.isFinite(pgmVideoRef.current.currentTime)) {
+              if (Math.abs((el.currentTime || 0) - pgmVideoRef.current.currentTime) > 0.35) {
+                el.currentTime = pgmVideoRef.current.currentTime;
+              }
+            } else if (isPvw && pvwVideoRef.current && Number.isFinite(pvwVideoRef.current.currentTime)) {
+              if (Math.abs((el.currentTime || 0) - pvwVideoRef.current.currentTime) > 0.35) {
+                el.currentTime = pvwVideoRef.current.currentTime;
+              }
+            }
+          };
           return (
             <div key={src._id} className={`src-card ${className}`}>
               <div className="src-thumb">
@@ -479,6 +639,8 @@ function ProductionDetails() {
                     muted
                     loop
                     playsInline
+                    onLoadedMetadata={(e) => syncVideo(e.currentTarget)}
+                    onTimeUpdate={(e) => syncVideo(e.currentTarget)}
                   />
                 )}
                 <span className={`src-tally ${className}`}>{status}</span>
@@ -514,6 +676,98 @@ function ProductionDetails() {
       </div>
 
       <div className="cr-hint">Keys: 1-9 select PVW · Space CUT · A AUTO · M Audio</div>
+
+      {pgm && (
+        <div className="panel" style={{ marginTop: 14, padding: 12 }}>
+          <div className="panel-title" style={{ marginBottom: 8 }}>Instant Replay (PGM)</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                const v = pgmVideoRef.current;
+                if (!v) return;
+                v.currentTime = Math.max(0, (v.currentTime || 0) - 5);
+                socketRef.current?.emit("pgm_sync", {
+                  productionId: id,
+                  sourceId: pgm._id,
+                  currentTime: v.currentTime,
+                  playbackRate: v.playbackRate || 1,
+                  isPlaying: !v.paused,
+                });
+              }}
+            >
+              -5s Replay
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                const v = pgmVideoRef.current;
+                if (!v) return;
+                if (v.paused) v.play().catch(() => {});
+                else v.pause();
+                socketRef.current?.emit("pgm_sync", {
+                  productionId: id,
+                  sourceId: pgm._id,
+                  currentTime: v.currentTime || 0,
+                  playbackRate: v.playbackRate || 1,
+                  isPlaying: !v.paused,
+                });
+              }}
+            >
+              Play / Pause
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                const v = pgmVideoRef.current;
+                if (!v) return;
+                v.playbackRate = v.playbackRate === 0.5 ? 1 : 0.5;
+                socketRef.current?.emit("pgm_sync", {
+                  productionId: id,
+                  sourceId: pgm._id,
+                  currentTime: v.currentTime || 0,
+                  playbackRate: v.playbackRate,
+                  isPlaying: !v.paused,
+                });
+              }}
+            >
+              0.5x / 1x
+            </button>
+            <button
+              type="button"
+              className="btn btn-amber"
+              onClick={() => {
+                const v = pgmVideoRef.current;
+                const state = programSyncRef.current;
+                if (!v || !state) return;
+
+                let target = expectedMediaTime(state, offsetRef.current);
+                if (Number.isFinite(v.duration) && v.duration > 0) {
+                  target = target % v.duration;
+                }
+                if (Number.isFinite(target)) {
+                  v.currentTime = target;
+                }
+                v.playbackRate = 1;
+                v.play().catch(() => {});
+
+                socketRef.current?.emit("pgm_sync", {
+                  productionId: id,
+                  sourceId: pgm._id,
+                  currentTime: v.currentTime || 0,
+                  playbackRate: 1,
+                  isPlaying: true,
+                });
+              }}
+            >
+              Live Edge
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Add Source */}
       <div className="panel" style={{ marginTop: 20 }}>
