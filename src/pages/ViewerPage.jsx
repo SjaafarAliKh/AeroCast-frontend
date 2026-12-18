@@ -6,6 +6,8 @@ import { createViewerSocket } from "../services/socketService";
 const BARS =
   "linear-gradient(90deg,#c0c0c0 0 14.28%,#c0c000 14.28% 28.56%,#00c0c0 28.56% 42.84%,#00c000 42.84% 57.12%,#c000c0 57.12% 71.4%,#c00000 71.4% 85.68%,#0000c0 85.68%)";
 
+const DRIFT_LIMIT = 0.35;
+
 function ViewerPage() {
   const { shareToken } = useParams();
   const [pgm, setPgm] = useState(null);
@@ -13,11 +15,20 @@ function ViewerPage() {
   const [hasAudio, setHasAudio] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [transition, setTransition] = useState(null);
+  const [muted, setMuted] = useState(true);
+  const [volume, setVolume] = useState(1);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [chromeOn, setChromeOn] = useState(true);
 
   const videoRef = useRef(null);
   const nextVideoRef = useRef(null);
   const socketRef = useRef(null);
+  const shellRef = useRef(null);
   const offsetRef = useRef(0); // serverTime - localTime (ms)
+  const pgmRef = useRef(null);
+  const syncingRef = useRef(false);
+
+  pgmRef.current = pgm;
 
   // Connect + listen
   useEffect(() => {
@@ -77,31 +88,84 @@ function ViewerPage() {
     return () => clearTimeout(timer);
   }, [transition]);
 
-  // Sync the video position when metadata loads (late joiners and live cuts)
-  function syncTo(video, state) {
+  function expectedMediaTime(state) {
     const playbackRate = state.playbackRate ?? 1;
-
     const elapsed =
       state.isPlaying === false
         ? 0
         : Math.max(
           0,
-          (Date.now() +
-            offsetRef.current -
-            (state.updatedAt || Date.now())) / 1000
+          (Date.now() + offsetRef.current - (state.updatedAt || Date.now())) / 1000
         );
+    return (state.currentTime ?? 0) + elapsed * playbackRate;
+  }
 
-    const target =
-      (state.currentTime ?? 0) + elapsed * playbackRate;
+  function wrappedTime(video, seconds) {
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      return seconds % video.duration;
+    }
+    return seconds;
+  }
+
+  function driftSeconds(video, target) {
+    let delta = (video.currentTime || 0) - target;
+    const duration = video.duration;
+    if (Number.isFinite(duration) && duration > 0) {
+      delta = ((delta % duration) + duration) % duration;
+      if (delta > duration / 2) delta -= duration;
+    }
+    return Math.abs(delta);
+  }
+
+  // Seek to the server playhead. syncingRef keeps this seek from being treated as a user seek.
+  function syncTo(video, state, trackSeek = true) {
+    if (!video || !state) return;
+
+    const playbackRate = state.playbackRate ?? 1;
+    const target = wrappedTime(video, expectedMediaTime(state));
+
+    if (!Number.isFinite(target)) return;
 
     video.playbackRate = playbackRate;
 
-    if (Number.isFinite(video.duration) && video.duration > 0) {
-      video.currentTime = target % video.duration;
-    } else {
+    if (Math.abs((video.currentTime || 0) - target) > 0.15) {
+      if (trackSeek) {
+        syncingRef.current = true;
+        setTimeout(() => {
+          syncingRef.current = false;
+        }, 400);
+      }
       video.currentTime = target;
     }
+
+    if (state.isPlaying !== false) video.play().catch(() => { });
+    else video.pause();
   }
+
+  function rejectUserSeek(video) {
+    const state = pgmRef.current;
+    if (!video || !state || syncingRef.current) return;
+    syncTo(video, state);
+  }
+
+  function resumeIfLive(video) {
+    const state = pgmRef.current;
+    if (!video || !state || state.isPlaying === false) return;
+    if (!video.paused) return;
+    video.play().catch(() => { });
+  }
+
+  // Correct large drift. A short network delay stays under the threshold.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const video = videoRef.current;
+      const state = pgmRef.current;
+      if (!video || !state || video.readyState < 1) return;
+      const target = wrappedTime(video, expectedMediaTime(state));
+      if (driftSeconds(video, target) > DRIFT_LIMIT) syncTo(video, state);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Play/pause + rate (position handled by syncTo)
   useEffect(() => {
@@ -112,18 +176,108 @@ function ViewerPage() {
     else video.pause();
   }, [pgm]);
 
-  function handleEnableAudio() {
-    if (videoRef.current) {
-      videoRef.current.muted = false;
-      videoRef.current.play().catch(() => { });
-      setHasAudio(true);
+  useEffect(() => {
+    [videoRef.current, nextVideoRef.current].forEach((video) => {
+      if (!video) return;
+      video.volume = volume;
+      video.muted = muted || volume === 0;
+    });
+  }, [volume, muted, pgm, transition]);
+
+  useEffect(() => {
+    let lock = null;
+    let cancelled = false;
+
+    async function acquire() {
+      if (!navigator.wakeLock?.request || document.visibilityState !== "visible") return;
+      try {
+        const sentinel = await navigator.wakeLock.request("screen");
+        if (cancelled) sentinel.release();
+        else lock = sentinel;
+      } catch {
+        // Wake Lock is unavailable in this browser. The page still plays.
+      }
+    }
+
+    function onVisible() {
+      if (document.visibilityState === "visible") acquire();
+    }
+
+    acquire();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      lock?.release();
+    };
+  }, []);
+
+  useEffect(() => {
+    function onChange() {
+      setFullscreen(document.fullscreenElement === shellRef.current);
+    }
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!fullscreen) {
+      setChromeOn(true);
+      return;
+    }
+    let timer;
+    const show = () => {
+      setChromeOn(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setChromeOn(false), 2500);
+    };
+    show();
+    const el = shellRef.current;
+    el?.addEventListener("pointermove", show);
+    return () => {
+      clearTimeout(timer);
+      el?.removeEventListener("pointermove", show);
+    };
+  }, [fullscreen]);
+
+  function toggleMute() {
+    setMuted((prev) => {
+      if (prev) setHasAudio(true);
+      return !prev;
+    });
+  }
+
+  function changeVolume(value) {
+    const next = Math.max(0, Math.min(1, Number(value)));
+    setVolume(next);
+    setMuted(next === 0);
+    if (next > 0) setHasAudio(true);
+  }
+
+  function toggleFullscreen() {
+    const el = shellRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else el.requestFullscreen?.().catch(() => { });
+  }
+
+  function onViewerKeyDown(e) {
+    const tag = e.target.tagName;
+    if (tag === "INPUT" || tag === "BUTTON" || tag === "TEXTAREA") return;
+    if (["Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.code)) {
+      e.preventDefault();
     }
   }
 
   const down = pgm?.status === "down";
+  const showControls = pgm && !down && !invalid;
 
   return (
-    <div className="viewer-shell">
+    <div
+      className={`viewer-shell${fullscreen && !chromeOn ? " fs-quiet" : ""}`}
+      ref={shellRef}
+      onKeyDown={onViewerKeyDown}
+    >
       {/* Status bar */}
       <div className="viewer-top">
         <div className="chip">
@@ -143,6 +297,7 @@ function ViewerPage() {
         </div>
       ) : pgm && down ? (
         <div
+          className="viewer-frame"
           style={{
             width: "100%",
             maxWidth: 900,
@@ -165,41 +320,31 @@ function ViewerPage() {
           </span>
         </div>
       ) : pgm ? (
-        <div
-          style={{
-            position: "relative",
-            width: "100%",
-            maxWidth: 900,
-            aspectRatio: "16 / 9",
-            overflow: "hidden",
-            background: "#000",
-          }}
-        >
+        <div className="viewer-frame">
           {/* Previous video */}
           {transition && (
             <video
               key={`previous-${transition.previousSourceId}`}
               ref={nextVideoRef}
+              className="is-previous"
               src={transition.previousVideoUrl}
               autoPlay
               loop
               playsInline
               muted
+              disablePictureInPicture
               onLoadedMetadata={(e) =>
-                syncTo(e.currentTarget, {
-                  currentTime: transition.currentTime,
-                  playbackRate: transition.playbackRate,
-                  isPlaying: transition.isPlaying,
-                  updatedAt: transition.updatedAt,
-                })
+                syncTo(
+                  e.currentTarget,
+                  {
+                    currentTime: transition.currentTime,
+                    playbackRate: transition.playbackRate,
+                    isPlaying: transition.isPlaying,
+                    updatedAt: transition.updatedAt,
+                  },
+                  false
+                )
               }
-              style={{
-                position: "absolute",
-                inset: 0,
-                width: "100%",
-                height: "100%",
-                objectFit: "contain",
-              }}
             />
           )}
 
@@ -207,23 +352,27 @@ function ViewerPage() {
           <video
             key={pgm.pgmSourceId}
             ref={videoRef}
+            className={transition ? "is-incoming" : undefined}
+            style={
+              transition
+                ? { "--fade-ms": `${transition.duration}ms` }
+                : undefined
+            }
             src={pgm.videoUrl}
             autoPlay
             loop
             playsInline
-            muted={!hasAudio}
+            muted={muted || volume === 0}
+            disablePictureInPicture
+            controls={false}
             onLoadedMetadata={(e) => syncTo(e.currentTarget, pgm)}
-            style={{
-              position: "absolute",
-              inset: 0,
-              width: "100%",
-              height: "100%",
-              objectFit: "contain",
-              opacity: transition ? 0 : 1,
-              animation: transition
-                ? `viewerCrossfade ${transition.duration}ms ease-in-out forwards`
-                : "none",
+            onSeeking={(e) => rejectUserSeek(e.currentTarget)}
+            onSeeked={() => {
+              requestAnimationFrame(() => {
+                syncingRef.current = false;
+              });
             }}
+            onPause={(e) => resumeIfLive(e.currentTarget)}
           />
         </div>
       ) : (
@@ -235,11 +384,24 @@ function ViewerPage() {
         </div>
       )}
 
-      {/* Tap to unmute */}
-      {pgm && !down && !hasAudio && (
-        <button className="unmute" onClick={handleEnableAudio}>
-          🔊 Tap to Enable Audio
-        </button>
+      {showControls && (
+        <div className="viewer-controls">
+          <button type="button" onClick={toggleMute}>
+            {muted ? (hasAudio ? "Unmute" : "Tap to Enable Audio") : "Mute"}
+          </button>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={muted ? 0 : volume}
+            onChange={(e) => changeVolume(e.target.value)}
+            aria-label="Volume"
+          />
+          <button type="button" onClick={toggleFullscreen}>
+            {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+          </button>
+        </div>
       )}
 
       {/* PGM tag */}
