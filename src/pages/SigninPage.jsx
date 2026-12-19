@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -9,6 +9,10 @@ const SignInForm = () => {
   const navigate = useNavigate();
   const [error, setError] = useState("");
   const [formData, setFormData] = useState({ username: "", password: "" });
+
+  useEffect(() => {
+    document.title = "Sign In — AeroCast";
+  }, []);
 
   function handleChange(event) {
     setError("");

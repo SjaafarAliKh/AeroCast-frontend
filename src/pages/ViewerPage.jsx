@@ -30,6 +30,13 @@ function ViewerPage() {
 
   pgmRef.current = pgm;
 
+  useEffect(() => {
+    document.title = pgm?.name
+      ? `${pgm.name} — Live · AeroCast`
+      : "Live Broadcast — AeroCast";
+  }, [pgm?.name]);
+
+
   // Connect + listen
   useEffect(() => {
     const socket = createViewerSocket();

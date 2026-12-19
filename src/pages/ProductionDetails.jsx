@@ -156,6 +156,12 @@ function ProductionDetails() {
     loadData();
   }, [id]);
 
+  useEffect(() => {
+    document.title = production?.title
+      ? `${production.title} — AeroCast`
+      : "Control Room — AeroCast";
+  }, [production?.title]);
+
   // Socket connection (depends only on shareToken)
   useEffect(() => {
     if (!production?.shareToken) return;
@@ -189,10 +195,10 @@ function ProductionDetails() {
         setProduction((p) =>
           p
             ? {
-                ...p,
-                pgmSourceId: state.pgmSourceId,
-                programStartedAt: new Date(state.updatedAt).toISOString(),
-              }
+              ...p,
+              pgmSourceId: state.pgmSourceId,
+              programStartedAt: new Date(state.updatedAt).toISOString(),
+            }
             : p
         );
       }
@@ -355,7 +361,7 @@ function ProductionDetails() {
       video.currentTime = target;
     }
     if (typeof state.playbackRate === "number") video.playbackRate = state.playbackRate;
-    if (state.isPlaying !== false) video.play().catch(() => {});
+    if (state.isPlaying !== false) video.play().catch(() => { });
     else video.pause();
   }
 
@@ -387,7 +393,7 @@ function ProductionDetails() {
     if (Number.isFinite(target) && Math.abs((video.currentTime || 0) - target) > 0.25) {
       video.currentTime = target;
     }
-    video.play().catch(() => {});
+    video.play().catch(() => { });
   }
 
   function seekFadeVideo() {
@@ -705,7 +711,7 @@ function ProductionDetails() {
               onClick={() => {
                 const v = pgmVideoRef.current;
                 if (!v) return;
-                if (v.paused) v.play().catch(() => {});
+                if (v.paused) v.play().catch(() => { });
                 else v.pause();
                 socketRef.current?.emit("pgm_sync", {
                   productionId: id,
@@ -752,7 +758,7 @@ function ProductionDetails() {
                   v.currentTime = target;
                 }
                 v.playbackRate = 1;
-                v.play().catch(() => {});
+                v.play().catch(() => { });
 
                 socketRef.current?.emit("pgm_sync", {
                   productionId: id,

@@ -23,6 +23,7 @@ function Dashboard() {
   }
 
   useEffect(() => {
+    document.title = "Dashboard — AeroCast";
     loadData();
   }, []);
 

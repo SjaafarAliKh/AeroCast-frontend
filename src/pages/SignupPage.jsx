@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router";
 import api from "../services/api";
 import logo from "../assets/logo-master-dark-bg.svg";
@@ -17,6 +17,10 @@ function SignupPage() {
   });
 
   const { username, email, fullName, password, passwordConf, role } = formData;
+
+  useEffect(() => {
+    document.title = "Sign Up — AeroCast";
+  }, []);
 
   function handleChange(event) {
     setError("");
