@@ -304,12 +304,28 @@ function ProductionDetails() {
   }
 
   function applyMonitorAudio(enabled) {
-    document.querySelectorAll(".monitor video").forEach((v) => {
-      v.muted = !enabled;
-      if (enabled) {
-        v.play().catch(() => { });
-      }
-    });
+    if (pvwVideoRef.current) {
+      pvwVideoRef.current.muted = true;
+    }
+
+    const activePgmVideo =
+      fadeToRef.current && fadeVideoRef.current
+        ? fadeVideoRef.current
+        : pgmVideoRef.current;
+
+    if (pgmVideoRef.current) {
+      pgmVideoRef.current.muted =
+        !enabled || activePgmVideo !== pgmVideoRef.current;
+    }
+
+    if (fadeVideoRef.current) {
+      fadeVideoRef.current.muted =
+        !enabled || activePgmVideo !== fadeVideoRef.current;
+    }
+
+    if (enabled && activePgmVideo) {
+      activePgmVideo.play().catch(() => {});
+    }
   }
 
   function toggleControlRoomAudio() {
@@ -322,7 +338,7 @@ function ProductionDetails() {
 
   useEffect(() => {
     applyMonitorAudio(audioEnabled);
-  }, [audioEnabled, pvwId, pgmId, fadeTo?._id]);
+  }, [audioEnabled, pvwId, pgmId, fadeTo?._id, fading]);
 
   function selectPvw(sourceId) {
     const prevId = pvwIdRef.current;
@@ -574,9 +590,9 @@ function ProductionDetails() {
             className={`btn btn-ghost ${audioEnabled ? "is-on" : ""}`}
             onClick={toggleControlRoomAudio}
             aria-pressed={audioEnabled}
-            title={audioEnabled ? "Mute control room audio" : "Unmute control room audio"}
+            title={audioEnabled ? "Mute PGM audio" : "Unmute PGM audio"}
           >
-            {audioEnabled ? "🔊 Audio On" : "🔇 Audio Muted"}
+            {audioEnabled ? "🔊 PGM Audio On" : "🔇 PGM Muted"}
           </button>
           <div className="cr-tc" aria-label="Time on air">{tc}</div>
         </div>
