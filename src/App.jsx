@@ -1,12 +1,17 @@
 import { Routes, Route, Navigate, useLocation } from "react-router";
+import { useAuth } from "./context/AuthContext";
+
+// Components
+import Navbar from "./components/Navbar";
+import ProtectedRoute from "./components/ProtectedRoute";
+
+// Pages
 import SigninPage from "./pages/SigninPage";
 import SignupPage from "./pages/SignupPage";
 import Dashboard from "./pages/Dashboard";
-import ProtectedRoute from "./components/ProtectedRoute";
-import { useAuth } from "./context/AuthContext";
 import ProductionDetails from "./pages/ProductionDetails";
 import ViewerPage from "./pages/ViewerPage";
-import Navbar from "./components/Navbar";
+import NotFoundPage from "./pages/NotFoundPage";
 
 function App() {
   const { user } = useAuth();
@@ -20,8 +25,6 @@ function App() {
         {/* Public Routes */}
         <Route path="/sign-in" element={<SigninPage />} />
         <Route path="/sign-up" element={<SignupPage />} />
-
-        {/* Viewer Page (no auth required) */}
         <Route path="/watch/:shareToken" element={<ViewerPage />} />
 
         {/* Protected Routes */}
@@ -33,17 +36,20 @@ function App() {
             </ProtectedRoute>
           }
         />
-
-        <Route path="/productions/:id"
+        <Route
+          path="/productions/:id"
           element={
             <ProtectedRoute>
               <ProductionDetails />
             </ProtectedRoute>
           } />
 
-        {/* Default Redirect */}
-        <Route path="/" element={<Navigate to={user ? "/dashboard" : "/sign-in"} />} />
-        <Route path="*" element={<Navigate to="/" />} />
+        {/* Default  Default & Fallback Routes */}
+        <Route
+          path="/"
+          element={<Navigate to={user ? "/dashboard" : "/sign-in"} />}
+        />
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </>
   );

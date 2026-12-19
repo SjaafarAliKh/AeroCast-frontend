@@ -90,7 +90,7 @@ Go to: `http://localhost:5173`
 | `/watch/:shareToken` | Viewer (PGM only) | Public |
 | `/dashboard` | My Productions | Authenticated |
 | `/productions/:id` | Control Room | Authenticated (owner) |
-| `*` | Redirect to `/` | Public |
+| `*` | 404 Not Found page (`NotFoundPage`) | Public |
 
 ## User Stories
 | # | As a... | I want to... | So that... |
